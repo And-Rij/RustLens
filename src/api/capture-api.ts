@@ -1,18 +1,101 @@
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { commands } from "@/bindings";
+import {
+  commands,
+  type FragmentPreview,
+  type FramePreview,
+  type HistoryPage,
+  type TranslationLanguages,
+  type TranslationModel,
+  type TranslationResult,
+} from "@/bindings";
+
+type CommandResult<T> = { status: "ok"; data: T } | { status: "error"; error: string };
+
+/** Peel the specta result union so callers work with plain values or errors. */
+async function unwrap<T>(result: Promise<CommandResult<T>>): Promise<T> {
+  const value = await result;
+
+  if (value.status === "error") {
+    throw new Error(value.error);
+  }
+
+  return value.data;
+}
 
 export function onCaptureRequested(cb: () => void): Promise<UnlistenFn> {
   return listen("capture-requested", cb);
 }
 
-export async function getShortcutError(): Promise<string | null> {
-  const result = await commands.getShortcutStatus();
+export function onCaptureError(cb: (message: string) => void): Promise<UnlistenFn> {
+  return listen<string>("capture-error", (event) => cb(event.payload));
+}
 
-  if (result.status === "error") {
-    throw new Error(result.error);
-  }
+export function onFragmentReady(target: "main" | "result", cb: () => void): Promise<UnlistenFn> {
+  return listen("fragment-ready", () => cb(), { target });
+}
 
-  return result.data;
+export function onHistoryUpdated(cb: () => void): Promise<UnlistenFn> {
+  return listen("history-updated", () => cb(), { target: "main" });
+}
+
+export function getShortcutError(): Promise<string | null> {
+  return unwrap(commands.getShortcutStatus());
+}
+
+export function startCapture(): Promise<null> {
+  return unwrap(commands.startCapture());
+}
+
+export function getCaptureFrame(): Promise<FramePreview> {
+  return unwrap(commands.getCaptureFrame());
+}
+
+export function showOverlay(): Promise<null> {
+  return unwrap(commands.showOverlay());
+}
+
+export function submitSelection(
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+): Promise<null> {
+  return unwrap(commands.submitSelection(x, y, width, height));
+}
+
+export function getFragment(): Promise<FragmentPreview | null> {
+  return unwrap(commands.getFragment());
+}
+
+export function hideResultWindow(): Promise<null> {
+  return unwrap(commands.hideResultWindow());
+}
+
+export function recognizeFragment(id: number): Promise<string> {
+  return unwrap(commands.recognizeFragment(id));
+}
+
+export function listTranslationModels(): Promise<TranslationModel[]> {
+  return unwrap(commands.listTranslationModels());
+}
+
+export function translateText(
+  model: string,
+  text: string,
+  languages: TranslationLanguages,
+): Promise<TranslationResult> {
+  return unwrap(commands.translateText(model, text, languages));
+}
+
+export function listHistory(
+  query: string | null = null,
+  limit: number | null = null,
+): Promise<HistoryPage> {
+  return unwrap(commands.listHistory(query, limit));
+}
+
+export function cancelCapture(): Promise<null> {
+  return unwrap(commands.cancelCapture());
 }
 
 export function errorMessage(error: unknown): string {

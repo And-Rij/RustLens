@@ -5,6 +5,64 @@ import { invoke as __TAURI_INVOKE } from "@tauri-apps/api/core";
 /** Commands */
 export const commands = {
 	getShortcutStatus: () => typedError<string | null, string>(__TAURI_INVOKE("get_shortcut_status")),
+	startCapture: () => typedError<null, string>(__TAURI_INVOKE("start_capture")),
+	getCaptureFrame: () => typedError<FramePreview, string>(__TAURI_INVOKE("get_capture_frame")),
+	showOverlay: () => typedError<null, string>(__TAURI_INVOKE("show_overlay")),
+	submitSelection: (x: number | null, y: number | null, width: number | null, height: number | null) => typedError<null, string>(__TAURI_INVOKE("submit_selection", { x, y, width, height })),
+	getFragment: () => typedError<{
+	id: number,
+	preview: FramePreview,
+} | null, string>(__TAURI_INVOKE("get_fragment")),
+	hideResultWindow: () => typedError<null, string>(__TAURI_INVOKE("hide_result_window")),
+	recognizeFragment: (id: number) => typedError<string, string>(__TAURI_INVOKE("recognize_fragment", { id })),
+	listTranslationModels: () => typedError<TranslationModel[], string>(__TAURI_INVOKE("list_translation_models")),
+	translateText: (model: string, text: string, languages: TranslationLanguages) => typedError<TranslationResult, string>(__TAURI_INVOKE("translate_text", { model, text, languages })),
+	listHistory: (query: string | null, limit: number | null) => typedError<HistoryPage, string>(__TAURI_INVOKE("list_history", { query, limit })),
+	cancelCapture: () => typedError<null, string>(__TAURI_INVOKE("cancel_capture")),
+};
+
+/* Types */
+export type FragmentPreview = {
+	id: number,
+	preview: FramePreview,
+};
+
+export type FramePreview = {
+	width: number,
+	height: number,
+	imageUrl: string,
+};
+
+export type HistoryEntry = {
+	id: number,
+	sourceText: string,
+	translatedText: string,
+	sourceLang: string,
+	targetLang: string,
+	createdAt: string,
+};
+
+export type HistoryPage = {
+	entries: HistoryEntry[],
+	total: number,
+	matched: number,
+};
+
+export type LanguageCode = "en" | "pl" | "de" | "uk";
+
+export type TranslationLanguages = {
+	source: LanguageCode,
+	target: LanguageCode,
+};
+
+export type TranslationModel = {
+	id: string,
+	loaded: boolean,
+};
+
+export type TranslationResult = {
+	text: string,
+	historyError: string | null,
 };
 
 /* Tauri Specta runtime */

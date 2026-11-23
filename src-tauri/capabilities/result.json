@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "result",
+  "description": "Fragment update events for the compact result window",
+  "windows": ["result"],
+  "permissions": ["core:event:allow-listen", "core:event:allow-unlisten"]
+}

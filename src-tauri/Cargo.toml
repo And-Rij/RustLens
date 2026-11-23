@@ -25,6 +25,13 @@ serde_json = "1"
 specta = { version = "=2.0.0-rc.25", features = ["derive", "function"] }
 specta-typescript = "=0.0.12"
 tauri-specta = { version = "=2.0.0-rc.25", features = ["derive", "typescript"] }
+xcap = "0.9.8"
+image = "0.25.10"
+ocr-rs = "=2.4.1"
+reqwest = { version = "0.13", default-features = false, features = ["json"] }
+base64 = "0.22"
+tokio = { version = "1", features = ["time"] }
+rusqlite = { version = "0.43.0", features = ["bundled"] }
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
