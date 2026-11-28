@@ -17,11 +17,19 @@ export const commands = {
 	recognizeFragment: (id: number) => typedError<string, string>(__TAURI_INVOKE("recognize_fragment", { id })),
 	listTranslationModels: () => typedError<TranslationModel[], string>(__TAURI_INVOKE("list_translation_models")),
 	translateText: (model: string, text: string, languages: TranslationLanguages) => typedError<TranslationResult, string>(__TAURI_INVOKE("translate_text", { model, text, languages })),
-	listHistory: (query: string | null, limit: number | null) => typedError<HistoryPage, string>(__TAURI_INVOKE("list_history", { query, limit })),
+	listHistory: (query: string | null, exportOnly: boolean | null, limit: number | null) => typedError<HistoryPage, string>(__TAURI_INVOKE("list_history", { query, exportOnly, limit })),
+	setHistoryExportMark: (id: number, marked: boolean) => typedError<HistoryEntry, string>(__TAURI_INVOKE("set_history_export_mark", { id, marked })),
+	exportAnkiTsv: () => typedError<ExportResult, string>(__TAURI_INVOKE("export_anki_tsv")),
+	revealLastExport: () => typedError<null, string>(__TAURI_INVOKE("reveal_last_export")),
 	cancelCapture: () => typedError<null, string>(__TAURI_INVOKE("cancel_capture")),
 };
 
 /* Types */
+export type ExportResult = {
+	count: number,
+	path: string,
+};
+
 export type FragmentPreview = {
 	id: number,
 	preview: FramePreview,
@@ -40,12 +48,14 @@ export type HistoryEntry = {
 	sourceLang: string,
 	targetLang: string,
 	createdAt: string,
+	markedForExport: boolean,
 };
 
 export type HistoryPage = {
 	entries: HistoryEntry[],
 	total: number,
 	matched: number,
+	exportTotal: number,
 };
 
 export type LanguageCode = "en" | "pl" | "de" | "uk";
@@ -62,6 +72,7 @@ export type TranslationModel = {
 
 export type TranslationResult = {
 	text: string,
+	historyId: number | null,
 	historyError: string | null,
 };
 

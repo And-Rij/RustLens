@@ -178,6 +178,7 @@ pub(crate) async fn list_translation_models(
 #[serde(rename_all = "camelCase")]
 pub(crate) struct TranslationResult {
     pub(crate) text: String,
+    pub(crate) history_id: Option<u32>,
     pub(crate) history_error: Option<String>,
 }
 
@@ -195,7 +196,7 @@ pub(crate) async fn translate_text(
     }
     let source = text.trim().to_owned();
     let translated = llama.translate(&model, &source, languages).await?;
-    let history_error = match history::record_translation(
+    let (history_id, history_error) = match history::record_translation(
         window.app_handle().clone(),
         source,
         translated.clone(),
@@ -204,17 +205,18 @@ pub(crate) async fn translate_text(
     )
     .await
     {
-        Ok(_) => {
+        Ok(entry) => {
             let _ = window
                 .app_handle()
                 .emit_to(MAIN_LABEL, "history-updated", ());
-            None
+            (Some(entry.id), None)
         }
-        Err(error) => Some(error),
+        Err(error) => (None, Some(error)),
     };
 
     Ok(TranslationResult {
         text: translated,
+        history_id,
         history_error,
     })
 }

@@ -55,6 +55,8 @@ OCR для активної реалізації — `ocr-rs` із моделя�
 
 Для локальної історії перекладів в активній реалізації погоджено SQLite через `rusqlite` `0.43.0` (`bundled`) у `history.sqlite3` (`app_local_data_dir`), WAL і транзакційні міграції через `PRAGMA user_version`.
 
+Для експорту в Anki в активній реалізації погоджено 3-колонковий UTF-8 TSV (`#separator:tab`, `#html:false`, `#tags column:3`) без додаткових крейтів, зі збереженням у `Downloads` і відкриттям файла в папці через `tauri-plugin-opener`.
+
 Перевірено в прототипі (референс, **не** рішення для активної реалізації):
 
 | Шар | Технологія та версія |
@@ -194,6 +196,7 @@ OCR для активної реалізації — `ocr-rs` із моделя�
 | 2026-11-16 | Для локального OCR обрано `ocr-rs` + PP-OCRv6 `small` на CPU. |
 | 2026-11-16 | Для локального перекладу в активній реалізації обрано Llama App. |
 | 2026-11-23 | Локальна історія: `rusqlite` `0.43.0` (`bundled`), `history.sqlite3` у `app_local_data_dir`, WAL, транзакційні міграції через `PRAGMA user_version`, автозбереження успішного перекладу через `spawn_blocking` з graceful degradation (`TranslationResult.historyError`). |
+| 2026-11-28 | Позначки до експорту (`marked_for_export`, міграція SQLite v2) і 3-колонковий UTF-8 TSV експорт в Anki (`#separator:tab`, `#html:false`, `#tags column:3`) у папку `Downloads` з відкриттям через `tauri-plugin-opener` (`reveal_item_in_dir`). |
 
 ## 12. Відкриті питання
 

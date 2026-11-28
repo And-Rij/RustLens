@@ -1,4 +1,5 @@
 mod capture;
+mod export;
 mod geometry;
 mod history;
 mod ocr;
@@ -45,6 +46,9 @@ fn specta_builder() -> Builder<tauri::Wry> {
         translation::list_translation_models,
         translation::translate_text,
         history::list_history,
+        history::set_history_export_mark,
+        export::export_anki_tsv,
+        export::reveal_last_export,
         capture::cancel_capture
     ])
 }
@@ -82,6 +86,7 @@ pub fn run() {
         .manage(CaptureState::default())
         .manage(ocr::OcrState::default())
         .manage(history::HistoryState::default())
+        .manage(export::ExportState::default())
         .manage(StartupState::default())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_opener::init())

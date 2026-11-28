@@ -1,5 +1,11 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { errorMessage, listTranslationModels, translateText } from "@/api/capture-api";
+import { Bookmark, BookmarkCheck } from "lucide-react";
+import {
+  errorMessage,
+  listTranslationModels,
+  setHistoryExportMark,
+  translateText,
+} from "@/api/capture-api";
 import type { TranslationLanguages, TranslationModel } from "@/bindings";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -19,7 +25,11 @@ type Translation =
       model: string;
       languages: TranslationLanguages;
       text: string;
+      historyId: number | null;
       historyError: string | null;
+      markedForExport: boolean;
+      exportUpdating: boolean;
+      exportError: string | null;
     }
   | { status: "error"; message: string };
 
@@ -102,7 +112,11 @@ export default function TranslationPanel({
         model,
         languages,
         text: result.text,
+        historyId: result.historyId,
         historyError: result.historyError,
+        markedForExport: false,
+        exportUpdating: false,
+        exportError: null,
       });
     } catch (error) {
       setTranslation({ status: "error", message: errorMessage(error) });
@@ -110,6 +124,49 @@ export default function TranslationPanel({
       request.current = "finished";
     }
   }, [canTranslate, languages, model, source]);
+
+  const toggleExportMark = useCallback(async () => {
+    if (
+      translation.status !== "ready" ||
+      translation.historyId === null ||
+      translation.exportUpdating
+    ) {
+      return;
+    }
+
+    const id = translation.historyId;
+    const nextMarked = !translation.markedForExport;
+
+    setTranslation((current) =>
+      current.status === "ready" && current.historyId === id
+        ? { ...current, exportUpdating: true, exportError: null }
+        : current,
+    );
+
+    try {
+      const updated = await setHistoryExportMark(id, nextMarked);
+      setTranslation((current) =>
+        current.status === "ready" && current.historyId === id
+          ? {
+              ...current,
+              markedForExport: updated.markedForExport,
+              exportUpdating: false,
+              exportError: null,
+            }
+          : current,
+      );
+    } catch (error) {
+      setTranslation((current) =>
+        current.status === "ready" && current.historyId === id
+          ? {
+              ...current,
+              exportUpdating: false,
+              exportError: errorMessage(error),
+            }
+          : current,
+      );
+    }
+  }, [translation]);
 
   useEffect(() => {
     if (compact && !edited && modelLoaded && canTranslate && request.current === "idle") {
@@ -130,12 +187,37 @@ export default function TranslationPanel({
       ) : null}
       {hasCurrentResult ? (
         <div className="flex flex-col gap-2">
-          <h2 className="text-sm font-medium">Переклад</h2>
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="text-sm font-medium">Переклад</h2>
+            {translation.historyId !== null ? (
+              <Button
+                type="button"
+                variant={translation.markedForExport ? "secondary" : "outline"}
+                size="sm"
+                aria-pressed={translation.markedForExport}
+                disabled={translation.exportUpdating}
+                onClick={() => void toggleExportMark()}
+              >
+                {translation.markedForExport ? (
+                  <BookmarkCheck data-icon="inline-start" aria-hidden="true" />
+                ) : (
+                  <Bookmark data-icon="inline-start" aria-hidden="true" />
+                )}
+                {translation.markedForExport ? "В експорті" : "До експорту"}
+              </Button>
+            ) : null}
+          </div>
           <p className="whitespace-pre-wrap text-sm leading-relaxed">{translation.text}</p>
           {translation.historyError ? (
             <Alert variant="destructive" role="alert">
               <AlertTitle>Не вдалося зберегти в історію</AlertTitle>
               <AlertDescription>{translation.historyError}</AlertDescription>
+            </Alert>
+          ) : null}
+          {translation.exportError ? (
+            <Alert variant="destructive" role="alert">
+              <AlertTitle>Не вдалося оновити позначку</AlertTitle>
+              <AlertDescription>{translation.exportError}</AlertDescription>
             </Alert>
           ) : null}
         </div>

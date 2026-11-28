@@ -1,8 +1,10 @@
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import {
   commands,
+  type ExportResult,
   type FragmentPreview,
   type FramePreview,
+  type HistoryEntry,
   type HistoryPage,
   type TranslationLanguages,
   type TranslationModel,
@@ -89,9 +91,25 @@ export function translateText(
 
 export function listHistory(
   query: string | null = null,
+  exportOnly: boolean | null = null,
   limit: number | null = null,
 ): Promise<HistoryPage> {
-  return unwrap(commands.listHistory(query, limit));
+  return unwrap(commands.listHistory(query, exportOnly, limit));
+}
+
+export function setHistoryExportMark(
+  id: number,
+  marked: boolean,
+): Promise<HistoryEntry> {
+  return unwrap(commands.setHistoryExportMark(id, marked));
+}
+
+export function exportAnkiTsv(): Promise<ExportResult> {
+  return unwrap(commands.exportAnkiTsv());
+}
+
+export function revealLastExport(): Promise<null> {
+  return unwrap(commands.revealLastExport());
 }
 
 export function cancelCapture(): Promise<null> {

@@ -2,11 +2,11 @@ use std::{fs, path::Path, sync::Mutex};
 
 use rusqlite::{Connection, Row, TransactionBehavior};
 use serde::Serialize;
-use tauri::{AppHandle, Manager, WebviewWindow, async_runtime::spawn_blocking};
+use tauri::{AppHandle, Emitter, Manager, WebviewWindow, async_runtime::spawn_blocking};
 
-use crate::capture::MAIN_LABEL;
+use crate::{capture::MAIN_LABEL, result_window};
 
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 const DB_FILE_NAME: &str = "history.sqlite3";
 const DEFAULT_HISTORY_LIMIT: u32 = 100;
 const MAX_HISTORY_LIMIT: u32 = 1000;
@@ -20,6 +20,7 @@ pub(crate) struct HistoryEntry {
     pub(crate) source_lang: String,
     pub(crate) target_lang: String,
     pub(crate) created_at: String,
+    pub(crate) marked_for_export: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
@@ -28,6 +29,7 @@ pub(crate) struct HistoryPage {
     pub(crate) entries: Vec<HistoryEntry>,
     pub(crate) total: u32,
     pub(crate) matched: u32,
+    pub(crate) export_total: u32,
 }
 
 #[derive(Default)]
@@ -73,6 +75,7 @@ fn row_to_entry(row: &Row<'_>) -> rusqlite::Result<HistoryEntry> {
         source_lang: row.get(3)?,
         target_lang: row.get(4)?,
         created_at: row.get(5)?,
+        marked_for_export: row.get(6)?,
     })
 }
 
@@ -155,6 +158,21 @@ pub(crate) fn open_history(path: &Path) -> Result<Connection, String> {
         })?;
     }
 
+    if version < 2 {
+        tx.execute_batch(
+            "ALTER TABLE translations
+             ADD COLUMN marked_for_export INTEGER NOT NULL DEFAULT 0;
+             PRAGMA user_version = 2;",
+        )
+        .map_err(|error| {
+            db_error(
+                "Could not migrate history database to v2",
+                error,
+                "Не вдалося оновити таблицю історії перекладів.",
+            )
+        })?;
+    }
+
     tx.commit().map_err(|error| {
         db_error(
             "Could not commit history migration",
@@ -190,7 +208,7 @@ pub(crate) fn insert_translation(
     conn.query_one(
         "INSERT INTO translations (source_text, translated_text, source_lang, target_lang)
          VALUES (?1, ?2, ?3, ?4)
-         RETURNING id, source_text, translated_text, source_lang, target_lang, created_at",
+         RETURNING id, source_text, translated_text, source_lang, target_lang, created_at, marked_for_export",
         [source_text, translated_text, source_lang, target_lang],
         row_to_entry,
     )
@@ -203,9 +221,33 @@ pub(crate) fn insert_translation(
     })
 }
 
+pub(crate) fn set_translation_export_mark(
+    conn: &Connection,
+    id: u32,
+    marked: bool,
+) -> Result<HistoryEntry, String> {
+    conn.query_one(
+        "UPDATE translations
+         SET marked_for_export = ?2
+         WHERE id = ?1
+         RETURNING id, source_text, translated_text, source_lang, target_lang, created_at, marked_for_export",
+        (i64::from(id), i64::from(marked)),
+        row_to_entry,
+    )
+    .map_err(|error| match error {
+        rusqlite::Error::QueryReturnedNoRows => "Запис в історії не знайдено.".into(),
+        other => db_error(
+            "Could not update export mark in history",
+            other,
+            "Не вдалося оновити позначку для експорту.",
+        ),
+    })
+}
+
 pub(crate) fn list_translations(
     conn: &Connection,
     query: Option<&str>,
+    export_only: bool,
     limit: u32,
 ) -> Result<HistoryPage, String> {
     let needle = query
@@ -217,7 +259,7 @@ pub(crate) fn list_translations(
         // shortcut: scans history in Rust for full Unicode case-insensitive match; switch to FTS5 if history grows to tens of thousands of rows.
         let mut stmt = conn
             .prepare(
-                "SELECT id, source_text, translated_text, source_lang, target_lang, created_at
+                "SELECT id, source_text, translated_text, source_lang, target_lang, created_at, marked_for_export
                  FROM translations
                  ORDER BY id DESC",
             )
@@ -241,6 +283,7 @@ pub(crate) fn list_translations(
         let mut entries = Vec::new();
         let mut total = 0_u32;
         let mut matched = 0_u32;
+        let mut export_total = 0_u32;
 
         while let Some(row) = rows.next().map_err(|error| {
             db_error(
@@ -257,9 +300,13 @@ pub(crate) fn list_translations(
                 )
             })?;
             total = total.saturating_add(1);
+            if entry.marked_for_export {
+                export_total = export_total.saturating_add(1);
+            }
 
-            if entry.source_text.to_lowercase().contains(&needle)
-                || entry.translated_text.to_lowercase().contains(&needle)
+            if (!export_only || entry.marked_for_export)
+                && (entry.source_text.to_lowercase().contains(&needle)
+                    || entry.translated_text.to_lowercase().contains(&needle))
             {
                 matched = matched.saturating_add(1);
                 if entries.len() < max_entries {
@@ -272,11 +319,16 @@ pub(crate) fn list_translations(
             entries,
             total,
             matched,
+            export_total,
         });
     }
 
-    let total: u32 = conn
-        .query_one("SELECT COUNT(*) FROM translations", [], |row| row.get(0))
+    let (total, export_total): (u32, u32) = conn
+        .query_one(
+            "SELECT COUNT(*), COALESCE(SUM(marked_for_export), 0) FROM translations",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
         .map_err(|error| {
             db_error(
                 "Could not count translation history",
@@ -285,20 +337,26 @@ pub(crate) fn list_translations(
             )
         })?;
 
-    let mut stmt = conn
-        .prepare(
-            "SELECT id, source_text, translated_text, source_lang, target_lang, created_at
-             FROM translations
-             ORDER BY id DESC
-             LIMIT ?1",
+    let sql = if export_only {
+        "SELECT id, source_text, translated_text, source_lang, target_lang, created_at, marked_for_export
+         FROM translations
+         WHERE marked_for_export = 1
+         ORDER BY id DESC
+         LIMIT ?1"
+    } else {
+        "SELECT id, source_text, translated_text, source_lang, target_lang, created_at, marked_for_export
+         FROM translations
+         ORDER BY id DESC
+         LIMIT ?1"
+    };
+
+    let mut stmt = conn.prepare(sql).map_err(|error| {
+        db_error(
+            "Could not prepare translation history query",
+            error,
+            "Не вдалося завантажити історію перекладів.",
         )
-        .map_err(|error| {
-            db_error(
-                "Could not prepare translation history query",
-                error,
-                "Не вдалося завантажити історію перекладів.",
-            )
-        })?;
+    })?;
 
     let rows = stmt
         .query_map([i64::from(limit)], row_to_entry)
@@ -318,11 +376,79 @@ pub(crate) fn list_translations(
         )
     })?;
 
+    let matched = if export_only { export_total } else { total };
+
     Ok(HistoryPage {
         entries,
         total,
-        matched: total,
+        matched,
+        export_total,
     })
+}
+
+pub(crate) fn list_export_translations(conn: &Connection) -> Result<Vec<HistoryEntry>, String> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, source_text, translated_text, source_lang, target_lang, created_at, marked_for_export
+             FROM translations
+             WHERE marked_for_export = 1
+             ORDER BY id ASC",
+        )
+        .map_err(|error| {
+            db_error(
+                "Could not prepare export history query",
+                error,
+                "Не вдалося завантажити позначені записи для експорту.",
+            )
+        })?;
+
+    let rows = stmt.query_map([], row_to_entry).map_err(|error| {
+        db_error(
+            "Could not query export history",
+            error,
+            "Не вдалося завантажити позначені записи для експорту.",
+        )
+    })?;
+
+    rows.collect::<Result<Vec<_>, _>>().map_err(|error| {
+        db_error(
+            "Could not read export history",
+            error,
+            "Не вдалося завантажити позначені записи для експорту.",
+        )
+    })
+}
+
+pub(crate) async fn fetch_export_batch(
+    app: AppHandle,
+) -> Result<(Vec<HistoryEntry>, String), String> {
+    spawn_blocking(move || {
+        app.state::<HistoryState>().with_connection(&app, |conn| {
+            let entries = list_export_translations(conn)?;
+            let date: String = conn
+                .query_one(
+                    "SELECT strftime('%Y-%m-%d', 'now', 'localtime')",
+                    [],
+                    |row| row.get(0),
+                )
+                .map_err(|error| {
+                    db_error(
+                        "Could not read local date for export",
+                        error,
+                        "Не вдалося визначити дату для файла експорту.",
+                    )
+                })?;
+            Ok((entries, date))
+        })
+    })
+    .await
+    .map_err(|error| {
+        db_error(
+            "History export worker failed",
+            error,
+            "Не вдалося завантажити позначені записи для експорту.",
+        )
+    })?
 }
 
 pub(crate) async fn record_translation(
@@ -356,11 +482,12 @@ pub(crate) async fn record_translation(
 pub(crate) async fn fetch_history(
     app: AppHandle,
     query: Option<String>,
+    export_only: bool,
     limit: u32,
 ) -> Result<HistoryPage, String> {
     spawn_blocking(move || {
         app.state::<HistoryState>().with_connection(&app, |conn| {
-            list_translations(conn, query.as_deref(), limit)
+            list_translations(conn, query.as_deref(), export_only, limit)
         })
     })
     .await
@@ -373,11 +500,31 @@ pub(crate) async fn fetch_history(
     })?
 }
 
+pub(crate) async fn update_export_mark(
+    app: AppHandle,
+    id: u32,
+    marked: bool,
+) -> Result<HistoryEntry, String> {
+    spawn_blocking(move || {
+        app.state::<HistoryState>()
+            .with_connection(&app, |conn| set_translation_export_mark(conn, id, marked))
+    })
+    .await
+    .map_err(|error| {
+        db_error(
+            "History update worker failed",
+            error,
+            "Не вдалося оновити позначку для експорту.",
+        )
+    })?
+}
+
 #[tauri::command]
 #[specta::specta]
 pub(crate) async fn list_history(
     window: WebviewWindow,
     query: Option<String>,
+    export_only: Option<bool>,
     limit: Option<u32>,
 ) -> Result<HistoryPage, String> {
     if window.label() != MAIN_LABEL {
@@ -387,7 +534,31 @@ pub(crate) async fn list_history(
     let limit = limit
         .unwrap_or(DEFAULT_HISTORY_LIMIT)
         .min(MAX_HISTORY_LIMIT);
-    fetch_history(window.app_handle().clone(), query, limit).await
+    fetch_history(
+        window.app_handle().clone(),
+        query,
+        export_only.unwrap_or(false),
+        limit,
+    )
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn set_history_export_mark(
+    window: WebviewWindow,
+    id: u32,
+    marked: bool,
+) -> Result<HistoryEntry, String> {
+    if !matches!(window.label(), MAIN_LABEL | result_window::LABEL) {
+        return Err("Позначення записів недоступне у цьому вікні.".into());
+    }
+
+    let entry = update_export_mark(window.app_handle().clone(), id, marked).await?;
+    let _ = window
+        .app_handle()
+        .emit_to(MAIN_LABEL, "history-updated", ());
+    Ok(entry)
 }
 
 #[cfg(test)]
@@ -430,7 +601,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 1);
+        assert_eq!(version, 2);
 
         let mut stmt = conn.prepare("PRAGMA table_info(translations)").unwrap();
         let columns: Vec<String> = stmt
@@ -448,6 +619,7 @@ mod tests {
                 "source_lang",
                 "target_lang",
                 "created_at",
+                "marked_for_export",
             ]
         );
     }
@@ -469,7 +641,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 1);
+        assert_eq!(version, 2);
 
         let translated: String = conn
             .query_row(
@@ -482,11 +654,46 @@ mod tests {
     }
 
     #[test]
+    fn open_history_migrates_v1_database_to_v2_preserving_rows() {
+        let temp = TempDb::new();
+        fs::create_dir_all(&temp.dir).unwrap();
+        {
+            let conn = Connection::open(&temp.path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE translations (
+                     id INTEGER PRIMARY KEY AUTOINCREMENT,
+                     source_text TEXT NOT NULL,
+                     translated_text TEXT NOT NULL,
+                     source_lang TEXT NOT NULL,
+                     target_lang TEXT NOT NULL,
+                     created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+                 );
+                 INSERT INTO translations (source_text, translated_text, source_lang, target_lang)
+                 VALUES ('Legacy', 'Спадщина', 'en', 'uk');
+                 PRAGMA user_version = 1;",
+            )
+            .unwrap();
+        }
+
+        let conn = open_history(&temp.path).unwrap();
+        let version: i64 = conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, 2);
+
+        let page = list_translations(&conn, None, false, 10).unwrap();
+        assert_eq!(page.entries.len(), 1);
+        assert_eq!(page.entries[0].source_text, "Legacy");
+        assert!(!page.entries[0].marked_for_export);
+        assert_eq!(page.export_total, 0);
+    }
+
+    #[test]
     fn open_history_rejects_newer_schema_version() {
         let temp = TempDb::new();
         {
             let conn = open_history(&temp.path).unwrap();
-            conn.execute_batch("PRAGMA user_version = 2;").unwrap();
+            conn.execute_batch("PRAGMA user_version = 3;").unwrap();
         }
 
         let result = open_history(&temp.path);
@@ -503,20 +710,74 @@ mod tests {
             assert_eq!(first.translated_text, "Привіт");
             assert_eq!(first.source_lang, "en");
             assert_eq!(first.target_lang, "uk");
+            assert!(!first.marked_for_export);
             assert!(first.created_at.ends_with('Z'));
 
             insert_translation(&conn, "Dzień dobry.", "Guten Tag.", "pl", "de").unwrap();
         }
 
         let conn = open_history(&temp.path).unwrap();
-        let page = list_translations(&conn, None, 10).unwrap();
+        let page = list_translations(&conn, None, false, 10).unwrap();
         assert_eq!(page.total, 2);
         assert_eq!(page.matched, 2);
+        assert_eq!(page.export_total, 0);
         assert_eq!(page.entries.len(), 2);
         assert_eq!(page.entries[0].source_text, "Dzień dobry.");
         assert_eq!(page.entries[0].target_lang, "de");
         assert_eq!(page.entries[1].source_text, "Hello");
         assert_eq!(page.entries[1].translated_text, "Привіт");
+    }
+
+    #[test]
+    fn set_translation_export_mark_toggles_and_rejects_missing_id() {
+        let temp = TempDb::new();
+        let id = {
+            let conn = open_history(&temp.path).unwrap();
+            let entry = insert_translation(&conn, "Keep going", "Тримайся", "en", "uk").unwrap();
+            assert!(!entry.marked_for_export);
+
+            let marked = set_translation_export_mark(&conn, entry.id, true).unwrap();
+            assert!(marked.marked_for_export);
+            entry.id
+        };
+
+        let conn = open_history(&temp.path).unwrap();
+        let page = list_translations(&conn, None, false, 10).unwrap();
+        assert!(page.entries[0].marked_for_export);
+        assert_eq!(page.export_total, 1);
+
+        let unmarked = set_translation_export_mark(&conn, id, false).unwrap();
+        assert!(!unmarked.marked_for_export);
+
+        assert!(set_translation_export_mark(&conn, 9999, true).is_err());
+    }
+
+    #[test]
+    fn list_translations_filters_by_export_only_and_query() {
+        let temp = TempDb::new();
+        let conn = open_history(&temp.path).unwrap();
+        let first =
+            insert_translation(&conn, "First scout", "Перший розвідник", "en", "uk").unwrap();
+        insert_translation(&conn, "Second scout", "Другий розвідник", "en", "uk").unwrap();
+        let third = insert_translation(&conn, "Lantern", "Ліхтар", "en", "uk").unwrap();
+
+        set_translation_export_mark(&conn, first.id, true).unwrap();
+        set_translation_export_mark(&conn, third.id, true).unwrap();
+
+        let export_page = list_translations(&conn, None, true, 10).unwrap();
+        assert_eq!(export_page.total, 3);
+        assert_eq!(export_page.export_total, 2);
+        assert_eq!(export_page.matched, 2);
+        assert_eq!(export_page.entries.len(), 2);
+        assert_eq!(export_page.entries[0].id, third.id);
+        assert_eq!(export_page.entries[1].id, first.id);
+
+        let search_page = list_translations(&conn, Some("розвідник"), true, 10).unwrap();
+        assert_eq!(search_page.total, 3);
+        assert_eq!(search_page.export_total, 2);
+        assert_eq!(search_page.matched, 1);
+        assert_eq!(search_page.entries.len(), 1);
+        assert_eq!(search_page.entries[0].id, first.id);
     }
 
     #[test]
@@ -527,7 +788,7 @@ mod tests {
         insert_translation(&conn, "Two", "Два", "en", "uk").unwrap();
         insert_translation(&conn, "Three", "Три", "en", "uk").unwrap();
 
-        let page = list_translations(&conn, None, 2).unwrap();
+        let page = list_translations(&conn, None, false, 2).unwrap();
         assert_eq!(page.total, 3);
         assert_eq!(page.matched, 3);
         assert_eq!(page.entries.len(), 2);
@@ -561,7 +822,7 @@ mod tests {
 
             let loaded = spawn_blocking(move || {
                 let conn = open_history(&read_path)?;
-                list_translations(&conn, None, 10)
+                list_translations(&conn, None, false, 10)
             })
             .await
             .unwrap()
@@ -588,7 +849,7 @@ mod tests {
 
         assert!(insert_translation(&conn, "Hello", "Привіт", "en", "uk").is_err());
         assert!(
-            list_translations(&conn, None, 10)
+            list_translations(&conn, None, false, 10)
                 .unwrap()
                 .entries
                 .is_empty()
@@ -611,12 +872,12 @@ mod tests {
             .unwrap();
         }
 
-        let recent = list_translations(&conn, None, 100).unwrap();
+        let recent = list_translations(&conn, None, false, 100).unwrap();
         assert_eq!(recent.entries.len(), 100);
         assert_eq!(recent.total, 105);
         assert_eq!(recent.matched, 105);
 
-        let search = list_translations(&conn, Some("найстаріша"), 100).unwrap();
+        let search = list_translations(&conn, Some("найстаріша"), false, 100).unwrap();
         assert_eq!(search.total, 105);
         assert_eq!(search.matched, 1);
         assert_eq!(search.entries.len(), 1);
@@ -632,7 +893,7 @@ mod tests {
         insert_translation(&conn, "Second scout", "Другий розвідник", "en", "uk").unwrap();
         insert_translation(&conn, "Third scout", "Третій розвідник", "en", "uk").unwrap();
 
-        let page = list_translations(&conn, Some("scout"), 2).unwrap();
+        let page = list_translations(&conn, Some("scout"), false, 2).unwrap();
         assert_eq!(page.total, 4);
         assert_eq!(page.matched, 3);
         assert_eq!(page.entries.len(), 2);
