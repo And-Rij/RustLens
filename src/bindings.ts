@@ -21,10 +21,18 @@ export const commands = {
 	setHistoryExportMark: (id: number, marked: boolean) => typedError<HistoryEntry, string>(__TAURI_INVOKE("set_history_export_mark", { id, marked })),
 	exportAnkiTsv: () => typedError<ExportResult, string>(__TAURI_INVOKE("export_anki_tsv")),
 	revealLastExport: () => typedError<null, string>(__TAURI_INVOKE("reveal_last_export")),
+	getSettings: () => typedError<AppSettings, string>(__TAURI_INVOKE("get_settings")),
+	updateSettings: (settings: AppSettings) => typedError<AppSettings, string>(__TAURI_INVOKE("update_settings", { settings })),
 	cancelCapture: () => typedError<null, string>(__TAURI_INVOKE("cancel_capture")),
 };
 
 /* Types */
+export type AppSettings = {
+	model?: string,
+	languages?: TranslationLanguages,
+	theme?: ThemeMode,
+};
+
 export type ExportResult = {
 	count: number,
 	path: string,
@@ -59,6 +67,8 @@ export type HistoryPage = {
 };
 
 export type LanguageCode = "en" | "pl" | "de" | "uk";
+
+export type ThemeMode = "system" | "light" | "dark";
 
 export type TranslationLanguages = {
 	source: LanguageCode,

@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useState } from "react";
-import { X } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Monitor, Moon, Sun, X } from "lucide-react";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import {
@@ -9,32 +9,42 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import type { FragmentPreview } from "@/bindings";
 import {
+  defaultSettings,
   errorMessage,
   getFragment,
+  getSettings,
   getShortcutError,
   hideResultWindow,
   onCaptureError,
   onFragmentReady,
+  onSettingsUpdated,
+  type ResolvedSettings,
+  updateSettings,
 } from "@/api/capture-api";
 import HistoryPanel from "@/views/HistoryPanel";
 import RecognizedText from "@/views/RecognizedText";
-import type { TranslationSettings } from "@/views/TranslationPanel";
 
 type Problem = {
   title: string;
   message: string;
 };
 
+function applyDocumentTheme(dark: boolean) {
+  document.documentElement.classList.toggle("dark", dark);
+  document.documentElement.style.colorScheme = dark ? "dark" : "light";
+}
+
 function App({ compact }: { compact: boolean }) {
   const [shortcutProblem, setShortcutProblem] = useState<Problem | null>(null);
   const [captureProblem, setCaptureProblem] = useState<Problem | null>(null);
+  const [settingsProblem, setSettingsProblem] = useState<Problem | null>(null);
   const [fragment, setFragment] = useState<FragmentPreview | null>(null);
-  const [translationSettings, setTranslationSettings] = useState<TranslationSettings>({
-    model: "",
-    languages: { source: "en", target: "uk" },
-  });
+  const [settings, setSettings] = useState<ResolvedSettings>(defaultSettings);
+  const [settingsReady, setSettingsReady] = useState(false);
+  const latestSettingsRequest = useRef(0);
 
   useEffect(() => {
     if (compact) return;
@@ -142,14 +152,93 @@ function App({ compact }: { compact: boolean }) {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [compact, closeResult]);
 
-  const problem = captureProblem ?? shortcutProblem;
+  useEffect(() => {
+    if (settings.theme !== "system") {
+      applyDocumentTheme(settings.theme === "dark");
+      return;
+    }
+
+    const media = window.matchMedia("(prefers-color-scheme: dark)");
+    applyDocumentTheme(media.matches);
+    const onChange = (event: MediaQueryListEvent) => applyDocumentTheme(event.matches);
+    media.addEventListener("change", onChange);
+    return () => media.removeEventListener("change", onChange);
+  }, [settings.theme]);
+
+  useEffect(() => {
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    const request = ++latestSettingsRequest.current;
+
+    void getSettings()
+      .then((saved) => {
+        if (disposed || request !== latestSettingsRequest.current) return;
+        setSettings(saved);
+        setSettingsProblem(null);
+      })
+      .catch((reason) => {
+        if (disposed || request !== latestSettingsRequest.current) return;
+        setSettingsProblem({
+          title: "Не вдалося завантажити налаштування",
+          message: errorMessage(reason),
+        });
+      })
+      .finally(() => {
+        if (!disposed) setSettingsReady(true);
+      });
+
+    void onSettingsUpdated(compact ? "result" : "main", (next) => {
+      if (disposed) return;
+      // Advance the guard so any slower in-flight save/load cannot overwrite broadcast state.
+      latestSettingsRequest.current += 1;
+      setSettings(next);
+      setSettingsReady(true);
+    })
+      .then((stop) => {
+        if (disposed) stop();
+        else unlisten = stop;
+      })
+      .catch(() => {});
+
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, [compact]);
+
+  const saveSettings = useCallback((next: ResolvedSettings) => {
+    const request = ++latestSettingsRequest.current;
+    setSettings(next);
+    setSettingsReady(true);
+    setSettingsProblem(null);
+
+    void updateSettings(next)
+      .then((saved) => {
+        if (request === latestSettingsRequest.current) {
+          setSettings(saved);
+        }
+      })
+      .catch((reason) => {
+        if (request === latestSettingsRequest.current) {
+          setSettingsProblem({
+            title: "Не вдалося зберегти налаштування",
+            message: errorMessage(reason),
+          });
+        }
+      });
+  }, []);
+
+  const problem = captureProblem ?? shortcutProblem ?? settingsProblem;
   const recognizedText = fragment ? (
     <RecognizedText
       key={fragment.id}
       id={fragment.id}
       compact={compact}
-      translationSettings={translationSettings}
-      onTranslationSettingsChange={setTranslationSettings}
+      settingsReady={settingsReady}
+      translationSettings={{ model: settings.model, languages: settings.languages }}
+      onTranslationSettingsChange={(next) =>
+        saveSettings({ ...settings, model: next.model, languages: next.languages })
+      }
     />
   ) : null;
   
@@ -183,11 +272,38 @@ function App({ compact }: { compact: boolean }) {
           </Button>
         </header>
       ) : (
-        <header className="flex flex-col gap-1">
-          <h1 className="text-2xl font-semibold tracking-tight">RustLens</h1>
-          <p className="text-sm text-muted-foreground">
-            Локальний переклад тексту з екрана
-          </p>
+        <header className="flex flex-wrap items-start justify-between gap-4">
+          <div className="flex flex-col gap-1">
+            <h1 className="text-2xl font-semibold tracking-tight">RustLens</h1>
+            <p className="text-sm text-muted-foreground">
+              Локальний переклад тексту з екрана
+            </p>
+          </div>
+          <ToggleGroup
+            aria-label="Тема інтерфейсу"
+            variant="outline"
+            size="sm"
+            value={[settings.theme]}
+            onValueChange={(values) => {
+              const next = values[0];
+              if (next === "system" || next === "light" || next === "dark") {
+                saveSettings({ ...settings, theme: next });
+              }
+            }}
+          >
+            <ToggleGroupItem value="system">
+              <Monitor data-icon="inline-start" aria-hidden="true" />
+              Система
+            </ToggleGroupItem>
+            <ToggleGroupItem value="light">
+              <Sun data-icon="inline-start" aria-hidden="true" />
+              Світла
+            </ToggleGroupItem>
+            <ToggleGroupItem value="dark">
+              <Moon data-icon="inline-start" aria-hidden="true" />
+              Темна
+            </ToggleGroupItem>
+          </ToggleGroup>
         </header>
       )}
 

@@ -9,9 +9,9 @@ use crate::{capture::MAIN_LABEL, history, result_window};
 
 const LLAMA_API: &str = "http://127.0.0.1:9931/v1";
 
-#[derive(Clone, Copy, Deserialize, PartialEq, Eq, specta::Type)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, specta::Type)]
 #[serde(rename_all = "lowercase")]
-enum LanguageCode {
+pub enum LanguageCode {
     En,
     Pl,
     De,
@@ -33,10 +33,19 @@ impl LanguageCode {
     }
 }
 
-#[derive(Clone, Copy, Deserialize, specta::Type)]
-pub(crate) struct TranslationLanguages {
-    source: LanguageCode,
-    target: LanguageCode,
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, specta::Type)]
+pub struct TranslationLanguages {
+    pub source: LanguageCode,
+    pub target: LanguageCode,
+}
+
+impl Default for TranslationLanguages {
+    fn default() -> Self {
+        Self {
+            source: LanguageCode::En,
+            target: LanguageCode::Uk,
+        }
+    }
 }
 
 impl TranslationLanguages {

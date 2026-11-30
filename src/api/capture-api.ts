@@ -1,15 +1,37 @@
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import {
   commands,
+  type AppSettings,
   type ExportResult,
   type FragmentPreview,
   type FramePreview,
   type HistoryEntry,
   type HistoryPage,
+  type ThemeMode,
   type TranslationLanguages,
   type TranslationModel,
   type TranslationResult,
 } from "@/bindings";
+
+export type ResolvedSettings = {
+  model: string;
+  languages: TranslationLanguages;
+  theme: ThemeMode;
+};
+
+export const defaultSettings: ResolvedSettings = {
+  model: "",
+  languages: { source: "en", target: "uk" },
+  theme: "system",
+};
+
+function resolveSettings(settings: AppSettings): ResolvedSettings {
+  return {
+    model: settings.model ?? defaultSettings.model,
+    languages: settings.languages ?? defaultSettings.languages,
+    theme: settings.theme ?? defaultSettings.theme,
+  };
+}
 
 type CommandResult<T> = { status: "ok"; data: T } | { status: "error"; error: string };
 
@@ -38,6 +60,15 @@ export function onFragmentReady(target: "main" | "result", cb: () => void): Prom
 
 export function onHistoryUpdated(cb: () => void): Promise<UnlistenFn> {
   return listen("history-updated", () => cb(), { target: "main" });
+}
+
+export function onSettingsUpdated(
+  target: "main" | "result",
+  cb: (settings: ResolvedSettings) => void,
+): Promise<UnlistenFn> {
+  return listen<AppSettings>("settings-updated", (event) => cb(resolveSettings(event.payload)), {
+    target,
+  });
 }
 
 export function getShortcutError(): Promise<string | null> {
@@ -110,6 +141,14 @@ export function exportAnkiTsv(): Promise<ExportResult> {
 
 export function revealLastExport(): Promise<null> {
   return unwrap(commands.revealLastExport());
+}
+
+export async function getSettings(): Promise<ResolvedSettings> {
+  return resolveSettings(await unwrap(commands.getSettings()));
+}
+
+export async function updateSettings(settings: ResolvedSettings): Promise<ResolvedSettings> {
+  return resolveSettings(await unwrap(commands.updateSettings(settings)));
 }
 
 export function cancelCapture(): Promise<null> {

@@ -1,0 +1,214 @@
+//! Persistent user settings (`settings.json`) and window theme synchronization.
+
+use std::sync::Mutex;
+
+use serde::{Deserialize, Serialize};
+use tauri::{
+    AppHandle, Emitter, Manager, State, Theme, WebviewWindow, async_runtime::spawn_blocking,
+};
+use tauri_plugin_store::StoreExt;
+
+use crate::{capture, overlay, result_window, translation::TranslationLanguages};
+
+const STORE_FILE: &str = "settings.json";
+const SETTINGS_KEY: &str = "settings";
+pub(crate) const SETTINGS_UPDATED_EVENT: &str = "settings-updated";
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, specta::Type)]
+#[serde(rename_all = "lowercase")]
+pub enum ThemeMode {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+impl ThemeMode {
+    pub(crate) fn into_tauri_theme(self) -> Option<Theme> {
+        match self {
+            Self::System => None,
+            Self::Light => Some(Theme::Light),
+            Self::Dark => Some(Theme::Dark),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq, specta::Type)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AppSettings {
+    pub model: String,
+    pub languages: TranslationLanguages,
+    pub theme: ThemeMode,
+}
+
+pub struct SettingsState(Mutex<AppSettings>);
+
+impl SettingsState {
+    pub(crate) fn new(initial: AppSettings) -> Self {
+        Self(Mutex::new(initial))
+    }
+
+    fn current(&self) -> Result<AppSettings, String> {
+        self.0
+            .lock()
+            .map(|settings| settings.clone())
+            .map_err(|_| "Стан налаштувань недоступний.".to_string())
+    }
+
+    fn replace(&self, next: AppSettings) -> Result<(), String> {
+        *self
+            .0
+            .lock()
+            .map_err(|_| "Стан налаштувань недоступний.".to_string())? = next;
+        Ok(())
+    }
+}
+
+fn normalize(mut settings: AppSettings) -> AppSettings {
+    settings.model = settings.model.trim().to_string();
+    settings
+}
+
+fn parse_settings(value: Option<serde_json::Value>) -> AppSettings {
+    let Some(raw) = value else {
+        return AppSettings::default();
+    };
+
+    match serde_json::from_value::<AppSettings>(raw) {
+        Ok(parsed) => normalize(parsed),
+        Err(error) => {
+            eprintln!("Failed to parse saved settings, falling back to defaults: {error}");
+            AppSettings::default()
+        }
+    }
+}
+
+pub(crate) fn load_or_default(app: &AppHandle) -> AppSettings {
+    let store = match app.store(STORE_FILE) {
+        Ok(store) => store,
+        Err(error) => {
+            eprintln!("Failed to open settings store: {error}");
+            return AppSettings::default();
+        }
+    };
+
+    parse_settings(store.get(SETTINGS_KEY))
+}
+
+pub(crate) fn apply_window_theme(window: &WebviewWindow, theme: ThemeMode) {
+    let _ = window.set_theme(theme.into_tauri_theme());
+}
+
+pub(crate) fn apply_theme(app: &AppHandle, theme: ThemeMode) {
+    for window in app.webview_windows().values() {
+        if window.label() == overlay::LABEL {
+            continue;
+        }
+        apply_window_theme(window, theme);
+    }
+}
+
+pub(crate) fn current_theme(app: &AppHandle) -> ThemeMode {
+    app.state::<SettingsState>()
+        .current()
+        .map(|settings| settings.theme)
+        .unwrap_or_default()
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn get_settings(state: State<'_, SettingsState>) -> Result<AppSettings, String> {
+    state.current()
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn update_settings(
+    app: AppHandle,
+    state: State<'_, SettingsState>,
+    settings: AppSettings,
+) -> Result<AppSettings, String> {
+    let normalized = normalize(settings);
+    let value = serde_json::to_value(&normalized).map_err(|error| {
+        eprintln!("Failed to serialize settings: {error}");
+        "Не вдалося зберегти налаштування.".to_string()
+    })?;
+
+    let app_for_store = app.clone();
+    spawn_blocking(move || -> Result<(), String> {
+        let store = app_for_store.store(STORE_FILE).map_err(|error| {
+            eprintln!("Failed to open settings store: {error}");
+            "Не вдалося зберегти налаштування.".to_string()
+        })?;
+        store.set(SETTINGS_KEY, value);
+        store.save().map_err(|error| {
+            eprintln!("Failed to save settings store: {error}");
+            "Не вдалося зберегти налаштування.".to_string()
+        })
+    })
+    .await
+    .map_err(|error| {
+        eprintln!("Failed to join settings store task: {error}");
+        "Не вдалося зберегти налаштування.".to_string()
+    })??;
+
+    state.replace(normalized.clone())?;
+    apply_theme(&app, normalized.theme);
+
+    let _ = app.emit_to(capture::MAIN_LABEL, SETTINGS_UPDATED_EVENT, &normalized);
+    let _ = app.emit_to(result_window::LABEL, SETTINGS_UPDATED_EVENT, &normalized);
+
+    Ok(normalized)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::translation::LanguageCode;
+    use serde_json::json;
+
+    #[test]
+    fn parse_settings_returns_defaults_on_missing_or_corrupt_value() {
+        assert_eq!(parse_settings(None), AppSettings::default());
+        assert_eq!(
+            parse_settings(Some(json!("not-an-object"))),
+            AppSettings::default()
+        );
+        assert_eq!(
+            parse_settings(Some(json!({ "theme": "neon" }))),
+            AppSettings::default()
+        );
+    }
+
+    #[test]
+    fn parse_settings_fills_missing_fields_with_defaults() {
+        let parsed = parse_settings(Some(json!({ "theme": "dark" })));
+        assert_eq!(parsed.model, "");
+        assert_eq!(parsed.languages, TranslationLanguages::default());
+        assert_eq!(parsed.theme, ThemeMode::Dark);
+    }
+
+    #[test]
+    fn normalize_trims_model_and_preserves_languages_and_theme() {
+        let normalized = normalize(AppSettings {
+            model: "  translategemma-4b  ".into(),
+            languages: TranslationLanguages {
+                source: LanguageCode::Pl,
+                target: LanguageCode::De,
+            },
+            theme: ThemeMode::Light,
+        });
+
+        assert_eq!(normalized.model, "translategemma-4b");
+        assert_eq!(normalized.languages.source, LanguageCode::Pl);
+        assert_eq!(normalized.languages.target, LanguageCode::De);
+        assert_eq!(normalized.theme, ThemeMode::Light);
+    }
+
+    #[test]
+    fn theme_mode_maps_to_tauri_theme() {
+        assert_eq!(ThemeMode::System.into_tauri_theme(), None);
+        assert_eq!(ThemeMode::Light.into_tauri_theme(), Some(Theme::Light));
+        assert_eq!(ThemeMode::Dark.into_tauri_theme(), Some(Theme::Dark));
+    }
+}

@@ -11,16 +11,19 @@ pub(crate) fn open(app: &AppHandle, selection: Rect) -> Result<(), String> {
     let window = if let Some(window) = app.get_webview_window(LABEL) {
         window
     } else {
-        WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("index.html?view=result".into()))
-            .title("RustLens")
-            .decorations(false)
-            .resizable(false)
-            .always_on_top(true)
-            .skip_taskbar(true)
-            .focused(false)
-            .visible(false)
-            .build()
-            .map_err(|error| error.to_string())?
+        let window =
+            WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("index.html?view=result".into()))
+                .title("RustLens")
+                .decorations(false)
+                .resizable(false)
+                .always_on_top(true)
+                .skip_taskbar(true)
+                .focused(false)
+                .visible(false)
+                .build()
+                .map_err(|error| error.to_string())?;
+        crate::settings::apply_window_theme(&window, crate::settings::current_theme(app));
+        window
     };
 
     if let Err(error) = place(&window, selection)

@@ -5,6 +5,7 @@ mod history;
 mod ocr;
 mod overlay;
 mod result_window;
+mod settings;
 mod translation;
 mod tray;
 
@@ -50,6 +51,8 @@ fn specta_builder() -> Builder<tauri::Wry> {
         history::set_history_export_mark,
         export::export_anki_tsv,
         export::reveal_last_export,
+        settings::get_settings,
+        settings::update_settings,
         capture::cancel_capture
     ])
 }
@@ -107,7 +110,11 @@ pub fn run() {
         .manage(StartupState::default())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_store::Builder::new().build())
         .setup(move |app| {
+            let initial_settings = settings::load_or_default(app.handle());
+            settings::apply_theme(app.handle(), initial_settings.theme);
+            app.manage(settings::SettingsState::new(initial_settings));
             app.manage(translation::LlamaClient::new()?);
             builder.mount_events(app);
             tray::setup(app.handle())?;

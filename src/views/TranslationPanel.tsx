@@ -50,6 +50,7 @@ export default function TranslationPanel({
   text,
   edited,
   compact,
+  settingsReady,
   settings,
   onSettingsChange,
 }: {
@@ -57,6 +58,7 @@ export default function TranslationPanel({
   text: string;
   edited: boolean;
   compact: boolean;
+  settingsReady: boolean;
   settings: TranslationSettings;
   onSettingsChange: (settings: TranslationSettings) => void;
 }) {
@@ -169,10 +171,10 @@ export default function TranslationPanel({
   }, [translation]);
 
   useEffect(() => {
-    if (compact && !edited && modelLoaded && canTranslate && request.current === "idle") {
+    if (compact && settingsReady && !edited && modelLoaded && canTranslate && request.current === "idle") {
       void translate();
     }
-  }, [canTranslate, compact, edited, modelLoaded, translate]);
+  }, [canTranslate, compact, edited, modelLoaded, settingsReady, translate]);
 
   const feedback = (
     <>

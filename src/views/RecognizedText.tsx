@@ -13,11 +13,13 @@ type Recognition =
 export default function RecognizedText({
   id,
   compact,
+  settingsReady,
   translationSettings,
   onTranslationSettingsChange,
 }: {
   id: number;
   compact: boolean;
+  settingsReady: boolean;
   translationSettings: TranslationSettings;
   onTranslationSettingsChange: (settings: TranslationSettings) => void;
 }) {
@@ -55,6 +57,7 @@ export default function RecognizedText({
         text={recognition.text}
         edited={recognition.edited}
         compact={compact}
+        settingsReady={settingsReady}
         settings={translationSettings}
         onSettingsChange={onTranslationSettingsChange}
       >
