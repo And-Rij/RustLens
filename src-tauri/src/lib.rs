@@ -6,11 +6,12 @@ mod ocr;
 mod overlay;
 mod result_window;
 mod translation;
+mod tray;
 
 #[cfg(debug_assertions)]
 use specta_typescript::Typescript;
 use std::sync::Mutex;
-use tauri::{Emitter, Manager};
+use tauri::Manager;
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 
 use tauri_specta::{Builder, collect_commands};
@@ -73,14 +74,30 @@ pub fn run() {
     }
 
     tauri::Builder::default()
+        // Register single-instance first so a second launch hands off before claiming hotkeys.
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            tray::show_main(app);
+        }))
         .invoke_handler(builder.invoke_handler())
         .on_window_event(|window, event| {
-            // The hidden result window must not keep the app running after the main window closes.
-            if window.label() == capture::MAIN_LABEL
-                && matches!(event, tauri::WindowEvent::Destroyed)
-                && let Some(result) = window.app_handle().get_webview_window(result_window::LABEL)
-            {
-                let _ = result.destroy();
+            if window.label() != capture::MAIN_LABEL {
+                return;
+            }
+
+            match event {
+                tauri::WindowEvent::CloseRequested { api, .. } => {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+                // The hidden result window must not keep the app running after the main window closes.
+                tauri::WindowEvent::Destroyed => {
+                    if let Some(result) =
+                        window.app_handle().get_webview_window(result_window::LABEL)
+                    {
+                        let _ = result.destroy();
+                    }
+                }
+                _ => {}
             }
         })
         .manage(CaptureState::default())
@@ -93,6 +110,7 @@ pub fn run() {
         .setup(move |app| {
             app.manage(translation::LlamaClient::new()?);
             builder.mount_events(app);
+            tray::setup(app.handle())?;
 
             let shortcut = app.global_shortcut().on_shortcut(
                 "Ctrl+Shift+L",
@@ -102,13 +120,7 @@ pub fn run() {
                     }
 
                     // The handler runs on the event thread: only start the work here.
-                    let app = app.clone();
-
-                    tauri::async_runtime::spawn(async move {
-                        if let Err(error) = capture::begin_capture(&app).await {
-                            let _ = app.emit("capture-error", error);
-                        }
-                    });
+                    tray::trigger_capture(app);
                 },
             );
 
