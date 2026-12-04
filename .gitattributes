@@ -1,0 +1,2 @@
+# LF everywhere: overrides a global core.autocrlf=true so tools and checkouts agree.
+* text=auto eol=lf
