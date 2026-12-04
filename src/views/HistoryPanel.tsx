@@ -1,7 +1,15 @@
 import { useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
 import { cn } from "cn";
-import { Bookmark, BookmarkCheck, Download, FolderOpen, RefreshCw } from "lucide-react";
 import {
+  Bookmark,
+  BookmarkCheck,
+  Download,
+  FolderOpen,
+  RefreshCw,
+  Trash2,
+} from "lucide-react";
+import {
+  deleteHistoryEntry,
   errorMessage,
   exportAnkiTsv,
   listHistory,
@@ -96,6 +104,7 @@ export default function HistoryPanel() {
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<HistoryFilter>("all");
   const [pendingIds, setPendingIds] = useState<number[]>([]);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
   const [exportStatus, setExportStatus] = useState<ExportStatus>({ status: "idle" });
   const [revealing, setRevealing] = useState(false);
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -174,6 +183,28 @@ export default function HistoryPanel() {
       } finally {
         if (mounted.current) {
           setPendingIds((current) => current.filter((id) => id !== entry.id));
+        }
+      }
+    },
+    [pendingIds],
+  );
+
+  const deleteEntry = useCallback(
+    async (id: number) => {
+      if (pendingIds.includes(id)) return;
+
+      setConfirmDeleteId(null);
+      setPendingIds((current) => [...current, id]);
+      setActionError(null);
+      try {
+        await deleteHistoryEntry(id);
+      } catch (reason: unknown) {
+        if (mounted.current) {
+          setActionError(errorMessage(reason));
+        }
+      } finally {
+        if (mounted.current) {
+          setPendingIds((current) => current.filter((pending) => pending !== id));
         }
       }
     },
@@ -296,6 +327,11 @@ export default function HistoryPanel() {
             <AlertTitle>Експортовано карток: {exportStatus.result.count}</AlertTitle>
             <AlertDescription className="flex flex-col items-start gap-2">
               <span className="break-all text-xs">{exportStatus.result.path}</span>
+              <span>
+                {exportStatus.result.marksCleared
+                  ? "Позначки знято. Якщо імпорт в Anki не вдасться, позначте фрази знову."
+                  : "Позначки не вдалося зняти — зніміть їх вручну, щоб не експортувати фрази повторно."}
+              </span>
               <Button
                 type="button"
                 variant="outline"
@@ -324,7 +360,7 @@ export default function HistoryPanel() {
 
         {actionError ? (
           <Alert variant="destructive" role="alert">
-            <AlertTitle>Не вдалося оновити позначку</AlertTitle>
+            <AlertTitle>Не вдалося змінити запис</AlertTitle>
             <AlertDescription>{actionError}</AlertDescription>
           </Alert>
         ) : null}
@@ -421,6 +457,38 @@ export default function HistoryPanel() {
                         )}
                         {entry.markedForExport ? "В експорті" : "До експорту"}
                       </Button>
+                      {confirmDeleteId === entry.id ? (
+                        <Button
+                          type="button"
+                          variant="destructive"
+                          size="sm"
+                          autoFocus
+                          disabled={pendingIds.includes(entry.id)}
+                          onClick={() => void deleteEntry(entry.id)}
+                          onBlur={() => setConfirmDeleteId(null)}
+                          onKeyDown={(event) => {
+                            if (event.key === "Escape") {
+                              event.preventDefault();
+                              setConfirmDeleteId(null);
+                            }
+                          }}
+                        >
+                          <Trash2 data-icon="inline-start" aria-hidden="true" />
+                          Видалити?
+                        </Button>
+                      ) : (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon-sm"
+                          aria-label="Видалити запис"
+                          title="Видалити запис"
+                          disabled={pendingIds.includes(entry.id)}
+                          onClick={() => setConfirmDeleteId(entry.id)}
+                        >
+                          <Trash2 aria-hidden="true" />
+                        </Button>
+                      )}
                     </div>
                   </div>
                   <p className="whitespace-pre-wrap text-sm leading-relaxed">

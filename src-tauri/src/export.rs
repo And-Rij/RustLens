@@ -24,6 +24,7 @@ pub(crate) struct ExportState(Mutex<Option<PathBuf>>);
 pub(crate) struct ExportResult {
     pub(crate) count: u32,
     pub(crate) path: String,
+    pub(crate) marks_cleared: bool,
 }
 
 fn export_error(context: &str, error: impl std::fmt::Display, message: &str) -> String {
@@ -130,24 +131,28 @@ pub(crate) async fn export_anki_tsv(window: WebviewWindow) -> Result<ExportResul
 
     let count = u32::try_from(entries.len()).unwrap_or(u32::MAX);
     let content = format_anki_tsv(&entries);
+    let ids = entries.iter().map(|entry| entry.id).collect();
 
-    let path = spawn_blocking(move || {
-        let dir = app
-            .path()
-            .download_dir()
-            .or_else(|_| app.path().app_local_data_dir())
-            .map_err(|error| {
-                export_error(
-                    "Could not resolve export directory",
-                    error,
-                    "Не вдалося визначити папку для збереження файла.",
-                )
-            })?;
-        let path = write_unique_tsv(&dir, &date, &content)?;
-        if let Ok(mut last_path) = app.state::<ExportState>().0.lock() {
-            *last_path = Some(path.clone());
+    let path = spawn_blocking({
+        let app = app.clone();
+        move || {
+            let dir = app
+                .path()
+                .download_dir()
+                .or_else(|_| app.path().app_local_data_dir())
+                .map_err(|error| {
+                    export_error(
+                        "Could not resolve export directory",
+                        error,
+                        "Не вдалося визначити папку для збереження файла.",
+                    )
+                })?;
+            let path = write_unique_tsv(&dir, &date, &content)?;
+            if let Ok(mut last_path) = app.state::<ExportState>().0.lock() {
+                *last_path = Some(path.clone());
+            }
+            Ok::<PathBuf, String>(path)
         }
-        Ok::<PathBuf, String>(path)
     })
     .await
     .map_err(|error| {
@@ -158,9 +163,13 @@ pub(crate) async fn export_anki_tsv(window: WebviewWindow) -> Result<ExportResul
         )
     })??;
 
+    // Only after the file exists: a failed write keeps the marks for the next attempt.
+    let marks_cleared = history::clear_exported_marks(app, ids).await;
+
     Ok(ExportResult {
         count,
         path: path.display().to_string(),
+        marks_cleared,
     })
 }
 

@@ -20,6 +20,7 @@ export const commands = {
 	translateText: (model: string, text: string, languages: TranslationLanguages) => typedError<TranslationResult, string>(__TAURI_INVOKE("translate_text", { model, text, languages })),
 	listHistory: (query: string | null, exportOnly: boolean | null, limit: number | null) => typedError<HistoryPage, string>(__TAURI_INVOKE("list_history", { query, exportOnly, limit })),
 	setHistoryExportMark: (id: number, marked: boolean) => typedError<HistoryEntry, string>(__TAURI_INVOKE("set_history_export_mark", { id, marked })),
+	deleteHistoryEntry: (id: number) => typedError<null, string>(__TAURI_INVOKE("delete_history_entry", { id })),
 	exportAnkiTsv: () => typedError<ExportResult, string>(__TAURI_INVOKE("export_anki_tsv")),
 	revealLastExport: () => typedError<null, string>(__TAURI_INVOKE("reveal_last_export")),
 	getSettings: () => typedError<AppSettings, string>(__TAURI_INVOKE("get_settings")),
@@ -38,6 +39,7 @@ export type AppSettings = {
 export type ExportResult = {
 	count: number,
 	path: string,
+	marksCleared: boolean,
 };
 
 export type FragmentPreview = {

@@ -131,6 +131,10 @@ export function setHistoryExportMark(
   return unwrap(commands.setHistoryExportMark(id, marked));
 }
 
+export function deleteHistoryEntry(id: number): Promise<null> {
+  return unwrap(commands.deleteHistoryEntry(id));
+}
+
 export function exportAnkiTsv(): Promise<ExportResult> {
   return unwrap(commands.exportAnkiTsv());
 }

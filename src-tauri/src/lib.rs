@@ -34,6 +34,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
         translation::translate_text,
         history::list_history,
         history::set_history_export_mark,
+        history::delete_history_entry,
         export::export_anki_tsv,
         export::reveal_last_export,
         settings::get_settings,

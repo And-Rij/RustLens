@@ -253,6 +253,57 @@ pub(crate) fn set_translation_export_mark(
     })
 }
 
+/// Clears marks only on the given rows, so entries marked after the export was read stay marked.
+pub(crate) fn clear_export_marks(
+    conn: &Connection,
+    ids: &[u32],
+) -> Result<Vec<HistoryEntry>, String> {
+    let failed = |error: rusqlite::Error| {
+        db_error(
+            "Could not clear export marks",
+            error,
+            "Не вдалося зняти позначки після експорту.",
+        )
+    };
+
+    let tx = conn.unchecked_transaction().map_err(failed)?;
+    let mut cleared = Vec::with_capacity(ids.len());
+    {
+        let mut stmt = tx
+            .prepare(&format!(
+                "UPDATE translations
+                 SET marked_for_export = 0
+                 WHERE id = ?1 AND marked_for_export = 1
+                 RETURNING {ENTRY_COLUMNS}"
+            ))
+            .map_err(failed)?;
+        for &id in ids {
+            let mut rows = stmt.query([i64::from(id)]).map_err(failed)?;
+            if let Some(row) = rows.next().map_err(failed)? {
+                cleared.push(row_to_entry(row).map_err(failed)?);
+            }
+        }
+    }
+    tx.commit().map_err(failed)?;
+    Ok(cleared)
+}
+
+pub(crate) fn delete_translation(conn: &Connection, id: u32) -> Result<(), String> {
+    let deleted = conn
+        .execute("DELETE FROM translations WHERE id = ?1", [i64::from(id)])
+        .map_err(|error| {
+            db_error(
+                "Could not delete translation from history",
+                error,
+                "Не вдалося видалити запис з історії.",
+            )
+        })?;
+    if deleted == 0 {
+        return Err("Запис в історії не знайдено.".into());
+    }
+    Ok(())
+}
+
 pub(crate) fn list_translations(
     conn: &Connection,
     query: Option<&str>,
@@ -520,13 +571,54 @@ pub(crate) async fn set_history_export_mark(
         move |conn| set_translation_export_mark(conn, id, marked),
     )
     .await?;
-    let app = window.app_handle();
+    notify_entries_updated(window.app_handle(), std::slice::from_ref(&entry));
+    Ok(entry)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn delete_history_entry(window: WebviewWindow, id: u32) -> Result<(), String> {
+    if window.label() != MAIN_LABEL {
+        return Err("Видалення записів недоступне у цьому вікні.".into());
+    }
+
+    run_db(
+        window.app_handle().clone(),
+        "Не вдалося видалити запис з історії.",
+        move |conn| delete_translation(conn, id),
+    )
+    .await?;
+    let _ = window
+        .app_handle()
+        .emit_to(MAIN_LABEL, "history-updated", ());
+    Ok(())
+}
+
+/// Returns false if the marks could not be cleared; the export file is already written by then.
+pub(crate) async fn clear_exported_marks(app: AppHandle, ids: Vec<u32>) -> bool {
+    let cleared = run_db(
+        app.clone(),
+        "Не вдалося зняти позначки після експорту.",
+        move |conn| clear_export_marks(conn, &ids),
+    )
+    .await;
+    match cleared {
+        Ok(entries) => {
+            notify_entries_updated(&app, &entries);
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+fn notify_entries_updated(app: &AppHandle, entries: &[HistoryEntry]) {
     let _ = app.emit_to(MAIN_LABEL, "history-updated", ());
     // The same entry can be shown in both windows; keep their export marks in sync.
-    for label in [MAIN_LABEL, result_window::LABEL] {
-        let _ = app.emit_to(label, HISTORY_ENTRY_UPDATED_EVENT, &entry);
+    for entry in entries {
+        for label in [MAIN_LABEL, result_window::LABEL] {
+            let _ = app.emit_to(label, HISTORY_ENTRY_UPDATED_EVENT, entry);
+        }
     }
-    Ok(entry)
 }
 
 #[cfg(test)]
@@ -718,6 +810,41 @@ mod tests {
         assert!(!unmarked.marked_for_export);
 
         assert!(set_translation_export_mark(&conn, 9999, true).is_err());
+    }
+
+    #[test]
+    fn clear_export_marks_touches_only_given_marked_ids() {
+        let temp = TempDb::new();
+        let conn = open_history(&temp.path).unwrap();
+        let exported = insert_translation(&conn, "One", "Один", "en", "uk").unwrap();
+        let marked_later = insert_translation(&conn, "Two", "Два", "en", "uk").unwrap();
+        let unmarked = insert_translation(&conn, "Three", "Три", "en", "uk").unwrap();
+        set_translation_export_mark(&conn, exported.id, true).unwrap();
+        set_translation_export_mark(&conn, marked_later.id, true).unwrap();
+
+        let cleared = clear_export_marks(&conn, &[exported.id, unmarked.id, 9999]).unwrap();
+
+        assert_eq!(cleared.len(), 1);
+        assert_eq!(cleared[0].id, exported.id);
+        assert!(!cleared[0].marked_for_export);
+        let remaining = list_export_translations(&conn).unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].id, marked_later.id);
+    }
+
+    #[test]
+    fn delete_translation_removes_row_and_rejects_missing_id() {
+        let temp = TempDb::new();
+        let conn = open_history(&temp.path).unwrap();
+        let keep = insert_translation(&conn, "Keep", "Лишити", "en", "uk").unwrap();
+        let drop = insert_translation(&conn, "Drop", "Прибрати", "en", "uk").unwrap();
+
+        delete_translation(&conn, drop.id).unwrap();
+
+        let page = list_translations(&conn, None, false, 10).unwrap();
+        assert_eq!(page.total, 1);
+        assert_eq!(page.entries[0].id, keep.id);
+        assert!(delete_translation(&conn, drop.id).is_err());
     }
 
     #[test]
