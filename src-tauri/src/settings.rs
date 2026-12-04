@@ -8,7 +8,7 @@ use tauri::{
 };
 use tauri_plugin_store::StoreExt;
 
-use crate::{capture, overlay, result_window, translation::TranslationLanguages};
+use crate::{capture, overlay, result_window, shortcut, translation::TranslationLanguages};
 
 const STORE_FILE: &str = "settings.json";
 const SETTINGS_KEY: &str = "settings";
@@ -33,12 +33,24 @@ impl ThemeMode {
     }
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq, specta::Type)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, specta::Type)]
 #[serde(default, rename_all = "camelCase")]
 pub struct AppSettings {
     pub model: String,
     pub languages: TranslationLanguages,
     pub theme: ThemeMode,
+    pub shortcut: String,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            model: String::new(),
+            languages: TranslationLanguages::default(),
+            theme: ThemeMode::System,
+            shortcut: shortcut::DEFAULT_SHORTCUT.to_string(),
+        }
+    }
 }
 
 pub struct SettingsState(Mutex<AppSettings>);
@@ -66,6 +78,10 @@ impl SettingsState {
 
 fn normalize(mut settings: AppSettings) -> AppSettings {
     settings.model = settings.model.trim().to_string();
+    settings.shortcut = settings.shortcut.trim().to_string();
+    if settings.shortcut.is_empty() {
+        settings.shortcut = shortcut::DEFAULT_SHORTCUT.to_string();
+    }
     settings
 }
 
@@ -128,7 +144,11 @@ pub async fn update_settings(
     state: State<'_, SettingsState>,
     settings: AppSettings,
 ) -> Result<AppSettings, String> {
-    let normalized = normalize(settings);
+    let mut normalized = normalize(settings);
+    let previous = state.current()?;
+    if normalized.shortcut != previous.shortcut || !shortcut::is_registered(&app) {
+        normalized.shortcut = shortcut::rebind(&app, &normalized.shortcut)?;
+    }
     let value = serde_json::to_value(&normalized).map_err(|error| {
         eprintln!("Failed to serialize settings: {error}");
         "Не вдалося зберегти налаштування.".to_string()
@@ -186,6 +206,7 @@ mod tests {
         assert_eq!(parsed.model, "");
         assert_eq!(parsed.languages, TranslationLanguages::default());
         assert_eq!(parsed.theme, ThemeMode::Dark);
+        assert_eq!(parsed.shortcut, shortcut::DEFAULT_SHORTCUT);
     }
 
     #[test]
@@ -197,12 +218,14 @@ mod tests {
                 target: LanguageCode::De,
             },
             theme: ThemeMode::Light,
+            shortcut: "  ".into(),
         });
 
         assert_eq!(normalized.model, "translategemma-4b");
         assert_eq!(normalized.languages.source, LanguageCode::Pl);
         assert_eq!(normalized.languages.target, LanguageCode::De);
         assert_eq!(normalized.theme, ThemeMode::Light);
+        assert_eq!(normalized.shortcut, shortcut::DEFAULT_SHORTCUT);
     }
 
     #[test]

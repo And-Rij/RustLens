@@ -2,7 +2,7 @@
 
 use tauri::{
     AppHandle, Emitter, Manager,
-    menu::{MenuBuilder, MenuItemBuilder},
+    menu::{MenuBuilder, MenuItem, MenuItemBuilder},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
 };
 
@@ -12,6 +12,12 @@ const TRAY_ID: &str = "rustlens-tray";
 const MENU_SHOW_ID: &str = "show";
 const MENU_CAPTURE_ID: &str = "capture";
 const MENU_QUIT_ID: &str = "quit";
+
+struct TrayCaptureItem(MenuItem<tauri::Wry>);
+
+fn capture_menu_label(shortcut: &str) -> String {
+    format!("Захопити фрагмент ({shortcut})")
+}
 
 pub(crate) fn show_main(app: &AppHandle) {
     if let Some(main) = app.get_webview_window(capture::MAIN_LABEL) {
@@ -48,11 +54,19 @@ pub(crate) fn quit(app: &AppHandle) {
     }
 }
 
-pub(crate) fn setup(app: &AppHandle) -> tauri::Result<()> {
+pub(crate) fn set_capture_shortcut(app: &AppHandle, shortcut: &str) {
+    if let Some(item) = app.try_state::<TrayCaptureItem>() {
+        let _ = item.0.set_text(capture_menu_label(shortcut));
+    }
+}
+
+pub(crate) fn setup(app: &AppHandle, shortcut: &str) -> tauri::Result<()> {
     let show = MenuItemBuilder::with_id(MENU_SHOW_ID, "Відкрити RustLens").build(app)?;
     let capture =
-        MenuItemBuilder::with_id(MENU_CAPTURE_ID, "Захопити фрагмент (Ctrl+Shift+L)").build(app)?;
+        MenuItemBuilder::with_id(MENU_CAPTURE_ID, capture_menu_label(shortcut)).build(app)?;
     let quit_item = MenuItemBuilder::with_id(MENU_QUIT_ID, "Вийти").build(app)?;
+
+    app.manage(TrayCaptureItem(capture.clone()));
 
     let menu = MenuBuilder::new(app)
         .items(&[&show, &capture])

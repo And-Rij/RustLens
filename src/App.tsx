@@ -26,6 +26,7 @@ import {
 } from "@/api/capture-api";
 import HistoryPanel from "@/views/HistoryPanel";
 import RecognizedText from "@/views/RecognizedText";
+import ShortcutControl from "@/views/ShortcutControl";
 
 type Problem = {
   title: string;
@@ -44,6 +45,7 @@ function App({ compact }: { compact: boolean }) {
   const [fragment, setFragment] = useState<FragmentPreview | null>(null);
   const [settings, setSettings] = useState<ResolvedSettings>(defaultSettings);
   const [settingsReady, setSettingsReady] = useState(false);
+  const confirmedSettings = useRef<ResolvedSettings>(defaultSettings);
   const latestSettingsRequest = useRef(0);
 
   useEffect(() => {
@@ -173,6 +175,7 @@ function App({ compact }: { compact: boolean }) {
     void getSettings()
       .then((saved) => {
         if (disposed || request !== latestSettingsRequest.current) return;
+        confirmedSettings.current = saved;
         setSettings(saved);
         setSettingsProblem(null);
       })
@@ -191,6 +194,7 @@ function App({ compact }: { compact: boolean }) {
       if (disposed) return;
       // Advance the guard so any slower in-flight save/load cannot overwrite broadcast state.
       latestSettingsRequest.current += 1;
+      confirmedSettings.current = next;
       setSettings(next);
       setSettingsReady(true);
     })
@@ -214,12 +218,16 @@ function App({ compact }: { compact: boolean }) {
 
     void updateSettings(next)
       .then((saved) => {
+        confirmedSettings.current = saved;
         if (request === latestSettingsRequest.current) {
           setSettings(saved);
+          setSettingsProblem(null);
+          setShortcutProblem(null);
         }
       })
       .catch((reason) => {
         if (request === latestSettingsRequest.current) {
+          setSettings(confirmedSettings.current);
           setSettingsProblem({
             title: "Не вдалося зберегти налаштування",
             message: errorMessage(reason),
@@ -322,13 +330,18 @@ function App({ compact }: { compact: boolean }) {
               <CardDescription>
                 {fragment
                   ? "Виділена область екрана."
-                  : "Натисніть Ctrl+Shift+L і обведіть фрагмент із текстом."}
+                  : `Натисніть ${settings.shortcut} і обведіть фрагмент із текстом.`}
               </CardDescription>
             </CardHeader>
             <CardContent className="flex flex-col gap-4">
               {preview ?? (
                 <p className="text-sm text-muted-foreground">Esc — скасувати виділення.</p>
               )}
+              <ShortcutControl
+                value={settings.shortcut}
+                defaultShortcut={defaultSettings.shortcut}
+                onChange={(shortcut) => saveSettings({ ...settings, shortcut })}
+              />
               {recognizedText}
             </CardContent>
           </Card>

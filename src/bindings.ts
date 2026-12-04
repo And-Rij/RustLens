@@ -5,6 +5,7 @@ import { invoke as __TAURI_INVOKE } from "@tauri-apps/api/core";
 /** Commands */
 export const commands = {
 	getShortcutStatus: () => typedError<string | null, string>(__TAURI_INVOKE("get_shortcut_status")),
+	setShortcutPaused: (paused: boolean) => typedError<null, string>(__TAURI_INVOKE("set_shortcut_paused", { paused })),
 	startCapture: () => typedError<null, string>(__TAURI_INVOKE("start_capture")),
 	getCaptureFrame: () => typedError<FramePreview, string>(__TAURI_INVOKE("get_capture_frame")),
 	showOverlay: () => typedError<null, string>(__TAURI_INVOKE("show_overlay")),
@@ -31,6 +32,7 @@ export type AppSettings = {
 	model?: string,
 	languages?: TranslationLanguages,
 	theme?: ThemeMode,
+	shortcut?: string,
 };
 
 export type ExportResult = {

@@ -17,12 +17,14 @@ export type ResolvedSettings = {
   model: string;
   languages: TranslationLanguages;
   theme: ThemeMode;
+  shortcut: string;
 };
 
 export const defaultSettings: ResolvedSettings = {
   model: "",
   languages: { source: "en", target: "uk" },
   theme: "system",
+  shortcut: "Ctrl+Shift+L",
 };
 
 function resolveSettings(settings: AppSettings): ResolvedSettings {
@@ -30,6 +32,7 @@ function resolveSettings(settings: AppSettings): ResolvedSettings {
     model: settings.model ?? defaultSettings.model,
     languages: settings.languages ?? defaultSettings.languages,
     theme: settings.theme ?? defaultSettings.theme,
+    shortcut: settings.shortcut ?? defaultSettings.shortcut,
   };
 }
 
@@ -73,6 +76,10 @@ export function onSettingsUpdated(
 
 export function getShortcutError(): Promise<string | null> {
   return unwrap(commands.getShortcutStatus());
+}
+
+export function setShortcutPaused(paused: boolean): Promise<null> {
+  return unwrap(commands.setShortcutPaused(paused));
 }
 
 export function startCapture(): Promise<null> {

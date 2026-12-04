@@ -57,7 +57,7 @@ OCR для активної реалізації — `ocr-rs` із моделя�
 
 Для експорту в Anki в активній реалізації погоджено 3-колонковий UTF-8 TSV (`#separator:tab`, `#html:false`, `#tags column:3`) без додаткових крейтів, зі збереженням у `Downloads` і відкриттям файла в папці через `tauri-plugin-opener`.
 
-Для збереження налаштувань (`model`, `languages`, `theme`) в активній реалізації погоджено `tauri-plugin-store` (Rust-only `settings.json`, типізований `AppSettings` через `tauri-specta` без npm-пакета).
+Для збереження налаштувань (`model`, `languages`, `theme`, `shortcut`) в активній реалізації погоджено `tauri-plugin-store` (Rust-only `settings.json`, типізований `AppSettings` через `tauri-specta` без npm-пакета).
 
 Перевірено в прототипі (референс, **не** рішення для активної реалізації):
 
@@ -201,6 +201,7 @@ OCR для активної реалізації — `ocr-rs` із моделя�
 | 2026-11-28 | Позначки до експорту (`marked_for_export`, міграція SQLite v2) і 3-колонковий UTF-8 TSV експорт в Anki (`#separator:tab`, `#html:false`, `#tags column:3`) у папку `Downloads` з відкриттям через `tauri-plugin-opener` (`reveal_item_in_dir`). |
 | 2026-11-30 | Трей і single-instance: вбудований tray-icon Tauri (× ховає головне вікно в трей, лівий клік відкриває main, меню «Відкрити / Захопити / Вийти», помилка захоплення показує main) та tauri-plugin-single-instance (повторний запуск фокусує наявний екземпляр). |
 | 2026-11-30 | Налаштування та тема: Rust-only `tauri-plugin-store` (`settings.json` для `model`, `languages`, `theme` через `tauri-specta` + подію `settings-updated`) і перемикач теми `Система / Світла / Темна` (`.dark` + `set_theme`). |
+| 2026-11-30 | Налаштовувана гаряча клавіша: `shortcut` у `settings.json` (дефолт `Ctrl+Shift+L`), динамічна перереєстрація з паузою під час запису й відкатом при конфлікті (`shortcut.rs`), дозволено модифікатор + клавішу або одиночні `F1`–`F12`, підпис у треї оновлюється. |
 
 ## 12. Відкриті питання
 

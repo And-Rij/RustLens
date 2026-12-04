@@ -6,38 +6,23 @@ mod ocr;
 mod overlay;
 mod result_window;
 mod settings;
+mod shortcut;
 mod translation;
 mod tray;
 
 #[cfg(debug_assertions)]
 use specta_typescript::Typescript;
-use std::sync::Mutex;
 use tauri::Manager;
-use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
+use tauri_plugin_global_shortcut::ShortcutState;
 
 use tauri_specta::{Builder, collect_commands};
 
 use crate::capture::CaptureState;
 
-#[derive(Default)]
-struct StartupState {
-    error: Mutex<Option<String>>,
-}
-
-#[tauri::command]
-#[specta::specta]
-fn get_shortcut_status(state: tauri::State<'_, StartupState>) -> Result<Option<String>, String> {
-    let error = state
-        .error
-        .lock()
-        .map_err(|_| "Failed to lock startup state".to_string())?;
-
-    Ok(error.clone())
-}
-
 fn specta_builder() -> Builder<tauri::Wry> {
     Builder::new().commands(collect_commands![
-        get_shortcut_status,
+        shortcut::get_shortcut_status,
+        shortcut::set_shortcut_paused,
         capture::start_capture,
         capture::get_capture_frame,
         capture::show_overlay,
@@ -107,37 +92,29 @@ pub fn run() {
         .manage(ocr::OcrState::default())
         .manage(history::HistoryState::default())
         .manage(export::ExportState::default())
-        .manage(StartupState::default())
-        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .manage(shortcut::ShortcutManagerState::default())
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(|app, _shortcut, event| {
+                    if event.state() == ShortcutState::Pressed {
+                        // The handler runs on the event thread: only start the work here.
+                        tray::trigger_capture(app);
+                    }
+                })
+                .build(),
+        )
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_store::Builder::new().build())
         .setup(move |app| {
-            let initial_settings = settings::load_or_default(app.handle());
+            let mut initial_settings = settings::load_or_default(app.handle());
             settings::apply_theme(app.handle(), initial_settings.theme);
+            let active_shortcut =
+                shortcut::register_initial(app.handle(), &initial_settings.shortcut);
+            initial_settings.shortcut = active_shortcut.clone();
             app.manage(settings::SettingsState::new(initial_settings));
             app.manage(translation::LlamaClient::new()?);
             builder.mount_events(app);
-            tray::setup(app.handle())?;
-
-            let shortcut = app.global_shortcut().on_shortcut(
-                "Ctrl+Shift+L",
-                |app: &tauri::AppHandle, _shortcut, event| {
-                    if event.state() != ShortcutState::Pressed {
-                        return;
-                    }
-
-                    // The handler runs on the event thread: only start the work here.
-                    tray::trigger_capture(app);
-                },
-            );
-
-            if let Err(error) = shortcut {
-                let state = app.state::<StartupState>();
-
-                if let Ok(mut slot) = state.error.lock() {
-                    *slot = Some(error.to_string())
-                }
-            }
+            tray::setup(app.handle(), &active_shortcut)?;
 
             Ok(())
         })
