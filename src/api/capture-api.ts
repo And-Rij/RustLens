@@ -7,34 +7,18 @@ import {
   type FramePreview,
   type HistoryEntry,
   type HistoryPage,
-  type ThemeMode,
   type TranslationLanguages,
   type TranslationModel,
   type TranslationResult,
 } from "@/bindings";
 
-export type ResolvedSettings = {
-  model: string;
-  languages: TranslationLanguages;
-  theme: ThemeMode;
-  shortcut: string;
-};
-
-export const defaultSettings: ResolvedSettings = {
+// Placeholder until `getSettings` answers; Rust owns the real defaults.
+export const defaultSettings: AppSettings = {
   model: "",
   languages: { source: "en", target: "uk" },
   theme: "system",
   shortcut: "Ctrl+Shift+L",
 };
-
-function resolveSettings(settings: AppSettings): ResolvedSettings {
-  return {
-    model: settings.model ?? defaultSettings.model,
-    languages: settings.languages ?? defaultSettings.languages,
-    theme: settings.theme ?? defaultSettings.theme,
-    shortcut: settings.shortcut ?? defaultSettings.shortcut,
-  };
-}
 
 type CommandResult<T> = { status: "ok"; data: T } | { status: "error"; error: string };
 
@@ -65,13 +49,18 @@ export function onHistoryUpdated(cb: () => void): Promise<UnlistenFn> {
   return listen("history-updated", () => cb(), { target: "main" });
 }
 
+export function onHistoryEntryUpdated(
+  target: "main" | "result",
+  cb: (entry: HistoryEntry) => void,
+): Promise<UnlistenFn> {
+  return listen<HistoryEntry>("history-entry-updated", (event) => cb(event.payload), { target });
+}
+
 export function onSettingsUpdated(
   target: "main" | "result",
-  cb: (settings: ResolvedSettings) => void,
+  cb: (settings: AppSettings) => void,
 ): Promise<UnlistenFn> {
-  return listen<AppSettings>("settings-updated", (event) => cb(resolveSettings(event.payload)), {
-    target,
-  });
+  return listen<AppSettings>("settings-updated", (event) => cb(event.payload), { target });
 }
 
 export function getShortcutError(): Promise<string | null> {
@@ -150,12 +139,12 @@ export function revealLastExport(): Promise<null> {
   return unwrap(commands.revealLastExport());
 }
 
-export async function getSettings(): Promise<ResolvedSettings> {
-  return resolveSettings(await unwrap(commands.getSettings()));
+export function getSettings(): Promise<AppSettings> {
+  return unwrap(commands.getSettings());
 }
 
-export async function updateSettings(settings: ResolvedSettings): Promise<ResolvedSettings> {
-  return resolveSettings(await unwrap(commands.updateSettings(settings)));
+export function updateSettings(settings: AppSettings): Promise<AppSettings> {
+  return unwrap(commands.updateSettings(settings));
 }
 
 export function cancelCapture(): Promise<null> {

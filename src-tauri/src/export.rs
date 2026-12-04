@@ -5,6 +5,7 @@ use std::{
     path::{Path, PathBuf},
     sync::Mutex,
 };
+use tauri_plugin_log::log;
 
 use serde::Serialize;
 use tauri::{Manager, WebviewWindow, async_runtime::spawn_blocking};
@@ -26,7 +27,7 @@ pub(crate) struct ExportResult {
 }
 
 fn export_error(context: &str, error: impl std::fmt::Display, message: &str) -> String {
-    eprintln!("{context}: {error}");
+    log::error!("{context}: {error}");
     message.into()
 }
 

@@ -3,13 +3,15 @@ import { Bookmark, BookmarkCheck } from "lucide-react";
 import {
   errorMessage,
   listTranslationModels,
+  onHistoryEntryUpdated,
   setHistoryExportMark,
   translateText,
 } from "@/api/capture-api";
-import type { TranslationLanguages, TranslationModel } from "@/bindings";
+import type { HistoryEntry, TranslationLanguages, TranslationModel } from "@/bindings";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
+import { useTauriEvent } from "@/hooks/use-tauri-event";
 
 type Models =
   | { status: "loading" }
@@ -80,6 +82,16 @@ export default function TranslationPanel({
       current = false;
     };
   }, [revision]);
+
+  useTauriEvent(
+    (callback) => onHistoryEntryUpdated(compact ? "result" : "main", callback),
+    (entry: HistoryEntry) =>
+      setTranslation((current) =>
+        current.status === "ready" && current.historyId === entry.id
+          ? { ...current, markedForExport: entry.markedForExport }
+          : current,
+      ),
+  );
 
   const availableModels = models.status === "ready" ? models.items : [];
   const loadedModels = availableModels.filter(({ loaded }) => loaded);
@@ -230,7 +242,10 @@ export default function TranslationPanel({
   return (
     <section aria-label="Переклад" className="flex flex-col gap-4">
       {compact ? feedback : null}
-      {children}
+      {/* Edits during a request would hide its already-saved result as stale. */}
+      <fieldset disabled={translating} className="min-w-0">
+        {children}
+      </fieldset>
       <div className="grid gap-4 sm:grid-cols-2">
         {(["source", "target"] as const).map((field) => (
           <div key={field} className="flex flex-col gap-2">

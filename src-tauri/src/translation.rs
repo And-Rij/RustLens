@@ -1,4 +1,5 @@
 use std::time::Duration;
+use tauri_plugin_log::log;
 
 use reqwest::{Client, redirect::Policy};
 use serde::{Deserialize, Serialize};
@@ -136,7 +137,7 @@ impl Completion {
 }
 
 fn request_error(error: reqwest::Error) -> String {
-    eprintln!("Llama App request failed: {error}");
+    log::error!("Llama App request failed: {error}");
     if error.is_connect() {
         "Не вдалося з’єднатися з Llama App. Перевірте, чи вона запущена.".into()
     } else if error.is_timeout() {

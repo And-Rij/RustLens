@@ -10,7 +10,7 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
-import type { FragmentPreview } from "@/bindings";
+import type { AppSettings, FragmentPreview } from "@/bindings";
 import {
   defaultSettings,
   errorMessage,
@@ -21,12 +21,12 @@ import {
   onCaptureError,
   onFragmentReady,
   onSettingsUpdated,
-  type ResolvedSettings,
   updateSettings,
 } from "@/api/capture-api";
 import HistoryPanel from "@/views/HistoryPanel";
 import RecognizedText from "@/views/RecognizedText";
 import ShortcutControl from "@/views/ShortcutControl";
+import { useTauriEvent } from "@/hooks/use-tauri-event";
 
 type Problem = {
   title: string;
@@ -43,16 +43,15 @@ function App({ compact }: { compact: boolean }) {
   const [captureProblem, setCaptureProblem] = useState<Problem | null>(null);
   const [settingsProblem, setSettingsProblem] = useState<Problem | null>(null);
   const [fragment, setFragment] = useState<FragmentPreview | null>(null);
-  const [settings, setSettings] = useState<ResolvedSettings>(defaultSettings);
+  const [settings, setSettings] = useState<AppSettings>(defaultSettings);
   const [settingsReady, setSettingsReady] = useState(false);
-  const confirmedSettings = useRef<ResolvedSettings>(defaultSettings);
+  const confirmedSettings = useRef<AppSettings>(defaultSettings);
   const latestSettingsRequest = useRef(0);
 
   useEffect(() => {
     if (compact) return;
 
     let disposed = false;
-    let unlisten: (() => void) | undefined;
 
     void getShortcutError()
       .then((message) => {
@@ -69,67 +68,50 @@ function App({ compact }: { compact: boolean }) {
         });
       });
 
-    void onCaptureError((message) => {
-      if (!disposed) {
-        setCaptureProblem({ title: "Не вдалося захопити екран", message });
-      }
-    })
-      .then((stop) => {
-        if (disposed) stop();
-        else unlisten = stop;
-      })
-      .catch(() => {});
-
     return () => {
       disposed = true;
-      unlisten?.();
     };
   }, [compact]);
 
-  useEffect(() => {
-    let disposed = false;
-    let unlisten: (() => void) | undefined;
+  useTauriEvent(
+    onCaptureError,
+    (message) => setCaptureProblem({ title: "Помилка захоплення", message }),
+    { enabled: !compact },
+  );
 
-    let latestRequest = 0;
-    function refresh() {
-      const request = ++latestRequest;
-      void getFragment()
-        .then((value) => {
-          if (!disposed && request === latestRequest) setFragment(value);
-        })
-        .catch((reason) => {
-          if (!disposed && request === latestRequest) {
-            setCaptureProblem({
-              title: "Не вдалося показати фрагмент",
-              message: errorMessage(reason),
-            });
-          }
-        });
-    }
+  const latestFragmentRequest = useRef(0);
+  const refreshFragment = useCallback(() => {
+    const request = ++latestFragmentRequest.current;
+    void getFragment()
+      .then((value) => {
+        if (request === latestFragmentRequest.current) setFragment(value);
+      })
+      .catch((reason) => {
+        if (request === latestFragmentRequest.current) {
+          setCaptureProblem({
+            title: "Не вдалося показати фрагмент",
+            message: errorMessage(reason),
+          });
+        }
+      });
+  }, []);
 
-    void onFragmentReady(compact ? "result" : "main", () => {
-      if (disposed) return;
+  useTauriEvent(
+    (callback) => onFragmentReady(compact ? "result" : "main", callback),
+    () => {
       setCaptureProblem(null);
       if (compact) window.scrollTo(0, 0);
-      refresh();
-    })
-      .then((stop) => {
-        if (disposed) stop();
-        else unlisten = stop;
-      })
-      .finally(() => {
-        if (!disposed) refresh();
-      })
-      .catch(() => {});
+      refreshFragment();
+    },
+    { onSubscribed: refreshFragment },
+  );
 
-    if (!compact) window.addEventListener("focus", refresh);
+  useEffect(() => {
+    if (compact) return;
 
-    return () => {
-      disposed = true;
-      unlisten?.();
-      if (!compact) window.removeEventListener("focus", refresh);
-    };
-  }, [compact]);
+    window.addEventListener("focus", refreshFragment);
+    return () => window.removeEventListener("focus", refreshFragment);
+  }, [compact, refreshFragment]);
 
   const closeResult = useCallback(() => {
     void hideResultWindow().catch((reason) => {
@@ -169,7 +151,6 @@ function App({ compact }: { compact: boolean }) {
 
   useEffect(() => {
     let disposed = false;
-    let unlisten: (() => void) | undefined;
     const request = ++latestSettingsRequest.current;
 
     void getSettings()
@@ -190,27 +171,23 @@ function App({ compact }: { compact: boolean }) {
         if (!disposed) setSettingsReady(true);
       });
 
-    void onSettingsUpdated(compact ? "result" : "main", (next) => {
-      if (disposed) return;
+    return () => {
+      disposed = true;
+    };
+  }, []);
+
+  useTauriEvent(
+    (callback) => onSettingsUpdated(compact ? "result" : "main", callback),
+    (next: AppSettings) => {
       // Advance the guard so any slower in-flight save/load cannot overwrite broadcast state.
       latestSettingsRequest.current += 1;
       confirmedSettings.current = next;
       setSettings(next);
       setSettingsReady(true);
-    })
-      .then((stop) => {
-        if (disposed) stop();
-        else unlisten = stop;
-      })
-      .catch(() => {});
+    },
+  );
 
-    return () => {
-      disposed = true;
-      unlisten?.();
-    };
-  }, [compact]);
-
-  const saveSettings = useCallback((next: ResolvedSettings) => {
+  const saveSettings = useCallback((next: AppSettings) => {
     const request = ++latestSettingsRequest.current;
     setSettings(next);
     setSettingsReady(true);

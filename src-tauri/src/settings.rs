@@ -1,6 +1,7 @@
 //! Persistent user settings (`settings.json`) and window theme synchronization.
 
 use std::sync::Mutex;
+use tauri_plugin_log::log;
 
 use serde::{Deserialize, Serialize};
 use tauri::{
@@ -34,7 +35,9 @@ impl ThemeMode {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, specta::Type)]
-#[serde(default, rename_all = "camelCase")]
+// No `#[serde(default)]`: it would make every field optional in the generated TS type.
+// Partial files from older versions are filled in by `parse_settings`.
+#[serde(rename_all = "camelCase")]
 pub struct AppSettings {
     pub model: String,
     pub languages: TranslationLanguages,
@@ -53,15 +56,22 @@ impl Default for AppSettings {
     }
 }
 
-pub struct SettingsState(Mutex<AppSettings>);
+pub struct SettingsState {
+    settings: Mutex<AppSettings>,
+    // Async lock held for a whole update: read → rebind → save → replace → emit must not interleave.
+    update: tauri::async_runtime::Mutex<()>,
+}
 
 impl SettingsState {
     pub(crate) fn new(initial: AppSettings) -> Self {
-        Self(Mutex::new(initial))
+        Self {
+            settings: Mutex::new(initial),
+            update: tauri::async_runtime::Mutex::new(()),
+        }
     }
 
     fn current(&self) -> Result<AppSettings, String> {
-        self.0
+        self.settings
             .lock()
             .map(|settings| settings.clone())
             .map_err(|_| "Стан налаштувань недоступний.".to_string())
@@ -69,7 +79,7 @@ impl SettingsState {
 
     fn replace(&self, next: AppSettings) -> Result<(), String> {
         *self
-            .0
+            .settings
             .lock()
             .map_err(|_| "Стан налаштувань недоступний.".to_string())? = next;
         Ok(())
@@ -86,14 +96,22 @@ fn normalize(mut settings: AppSettings) -> AppSettings {
 }
 
 fn parse_settings(value: Option<serde_json::Value>) -> AppSettings {
-    let Some(raw) = value else {
+    let Some(serde_json::Value::Object(saved)) = value else {
+        if value.is_some() {
+            log::warn!("Saved settings are not an object, falling back to defaults");
+        }
         return AppSettings::default();
     };
+    let Ok(serde_json::Value::Object(mut merged)) = serde_json::to_value(AppSettings::default())
+    else {
+        return AppSettings::default();
+    };
+    merged.extend(saved);
 
-    match serde_json::from_value::<AppSettings>(raw) {
+    match serde_json::from_value::<AppSettings>(serde_json::Value::Object(merged)) {
         Ok(parsed) => normalize(parsed),
         Err(error) => {
-            eprintln!("Failed to parse saved settings, falling back to defaults: {error}");
+            log::warn!("Failed to parse saved settings, falling back to defaults: {error}");
             AppSettings::default()
         }
     }
@@ -103,7 +121,7 @@ pub(crate) fn load_or_default(app: &AppHandle) -> AppSettings {
     let store = match app.store(STORE_FILE) {
         Ok(store) => store,
         Err(error) => {
-            eprintln!("Failed to open settings store: {error}");
+            log::error!("Failed to open settings store: {error}");
             return AppSettings::default();
         }
     };
@@ -144,31 +162,32 @@ pub async fn update_settings(
     state: State<'_, SettingsState>,
     settings: AppSettings,
 ) -> Result<AppSettings, String> {
+    let _update = state.update.lock().await;
     let mut normalized = normalize(settings);
     let previous = state.current()?;
     if normalized.shortcut != previous.shortcut || !shortcut::is_registered(&app) {
         normalized.shortcut = shortcut::rebind(&app, &normalized.shortcut)?;
     }
     let value = serde_json::to_value(&normalized).map_err(|error| {
-        eprintln!("Failed to serialize settings: {error}");
+        log::error!("Failed to serialize settings: {error}");
         "Не вдалося зберегти налаштування.".to_string()
     })?;
 
     let app_for_store = app.clone();
     spawn_blocking(move || -> Result<(), String> {
         let store = app_for_store.store(STORE_FILE).map_err(|error| {
-            eprintln!("Failed to open settings store: {error}");
+            log::error!("Failed to open settings store: {error}");
             "Не вдалося зберегти налаштування.".to_string()
         })?;
         store.set(SETTINGS_KEY, value);
         store.save().map_err(|error| {
-            eprintln!("Failed to save settings store: {error}");
+            log::error!("Failed to save settings store: {error}");
             "Не вдалося зберегти налаштування.".to_string()
         })
     })
     .await
     .map_err(|error| {
-        eprintln!("Failed to join settings store task: {error}");
+        log::error!("Failed to join settings store task: {error}");
         "Не вдалося зберегти налаштування.".to_string()
     })??;
 

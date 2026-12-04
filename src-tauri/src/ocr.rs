@@ -1,4 +1,5 @@
 use std::{fs, path::Path, sync::Mutex};
+use tauri_plugin_log::log;
 
 use ocr_rs::{Backend, OcrEngine, OcrEngineConfig};
 use tauri::{Manager, WebviewWindow, async_runtime::spawn_blocking};
@@ -14,7 +15,7 @@ pub(crate) struct OcrState(Mutex<Option<OcrEngine>>);
 fn load_engine(models: &Path) -> Result<OcrEngine, String> {
     let read = |name: &str| {
         fs::read(models.join(name)).map_err(|error| {
-            eprintln!("Could not read OCR resource {name}: {error}");
+            log::error!("Could not read OCR resource {name}: {error}");
             "Не вдалося прочитати файли моделі розпізнавання."
         })
     };
@@ -26,7 +27,7 @@ fn load_engine(models: &Path) -> Result<OcrEngine, String> {
         Some(OcrEngineConfig::new().with_backend(Backend::CPU)),
     )
     .map_err(|error| {
-        eprintln!("Could not initialize OCR: {error}");
+        log::error!("Could not initialize OCR: {error}");
         "Не вдалося завантажити модель розпізнавання.".into()
     })
 }
@@ -46,7 +47,7 @@ pub(crate) async fn recognize_fragment(window: WebviewWindow, id: u32) -> Result
 
         if engine.is_none() {
             let resources = app.path().resource_dir().map_err(|error| {
-                eprintln!("Could not locate OCR resources: {error}");
+                log::error!("Could not locate OCR resources: {error}");
                 "Не вдалося знайти файли моделі розпізнавання."
             })?;
             *engine = Some(load_engine(&resources.join("models"))?);
@@ -57,7 +58,7 @@ pub(crate) async fn recognize_fragment(window: WebviewWindow, id: u32) -> Result
             .ok_or("Модель розпізнавання недоступна.")?
             .recognize(&image)
             .map_err(|error| {
-                eprintln!("OCR failed: {error}");
+                log::error!("OCR failed: {error}");
                 "Не вдалося розпізнати текст."
             })?;
 
@@ -69,7 +70,7 @@ pub(crate) async fn recognize_fragment(window: WebviewWindow, id: u32) -> Result
     })
     .await
     .map_err(|error| {
-        eprintln!("OCR worker failed: {error}");
+        log::error!("OCR worker failed: {error}");
         "Розпізнавання завершилося з помилкою."
     })?
 }

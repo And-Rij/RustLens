@@ -1,4 +1,5 @@
 use std::{fs, path::Path, sync::Mutex};
+use tauri_plugin_log::log;
 
 use rusqlite::{Connection, Row, TransactionBehavior};
 use serde::Serialize;
@@ -10,6 +11,10 @@ const SCHEMA_VERSION: i64 = 2;
 const DB_FILE_NAME: &str = "history.sqlite3";
 const DEFAULT_HISTORY_LIMIT: u32 = 100;
 const MAX_HISTORY_LIMIT: u32 = 1000;
+const HISTORY_ENTRY_UPDATED_EVENT: &str = "history-entry-updated";
+/// Column order must match `row_to_entry`.
+const ENTRY_COLUMNS: &str =
+    "id, source_text, translated_text, source_lang, target_lang, created_at, marked_for_export";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
@@ -63,7 +68,7 @@ impl HistoryState {
 }
 
 fn db_error(context: &str, error: impl std::fmt::Display, message: &str) -> String {
-    eprintln!("{context}: {error}");
+    log::error!("{context}: {error}");
     message.into()
 }
 
@@ -206,9 +211,11 @@ pub(crate) fn insert_translation(
 
     // query_one steps past RETURNING to SQLITE_DONE so autocommit errors are not dropped.
     conn.query_one(
-        "INSERT INTO translations (source_text, translated_text, source_lang, target_lang)
-         VALUES (?1, ?2, ?3, ?4)
-         RETURNING id, source_text, translated_text, source_lang, target_lang, created_at, marked_for_export",
+        &format!(
+            "INSERT INTO translations (source_text, translated_text, source_lang, target_lang)
+             VALUES (?1, ?2, ?3, ?4)
+             RETURNING {ENTRY_COLUMNS}"
+        ),
         [source_text, translated_text, source_lang, target_lang],
         row_to_entry,
     )
@@ -227,10 +234,12 @@ pub(crate) fn set_translation_export_mark(
     marked: bool,
 ) -> Result<HistoryEntry, String> {
     conn.query_one(
-        "UPDATE translations
-         SET marked_for_export = ?2
-         WHERE id = ?1
-         RETURNING id, source_text, translated_text, source_lang, target_lang, created_at, marked_for_export",
+        &format!(
+            "UPDATE translations
+             SET marked_for_export = ?2
+             WHERE id = ?1
+             RETURNING {ENTRY_COLUMNS}"
+        ),
         (i64::from(id), i64::from(marked)),
         row_to_entry,
     )
@@ -258,11 +267,9 @@ pub(crate) fn list_translations(
     if let Some(needle) = needle {
         // shortcut: scans history in Rust for full Unicode case-insensitive match; switch to FTS5 if history grows to tens of thousands of rows.
         let mut stmt = conn
-            .prepare(
-                "SELECT id, source_text, translated_text, source_lang, target_lang, created_at, marked_for_export
-                 FROM translations
-                 ORDER BY id DESC",
-            )
+            .prepare(&format!(
+                "SELECT {ENTRY_COLUMNS} FROM translations ORDER BY id DESC"
+            ))
             .map_err(|error| {
                 db_error(
                     "Could not prepare translation history search query",
@@ -337,20 +344,15 @@ pub(crate) fn list_translations(
             )
         })?;
 
-    let sql = if export_only {
-        "SELECT id, source_text, translated_text, source_lang, target_lang, created_at, marked_for_export
+    let sql = format!(
+        "SELECT {ENTRY_COLUMNS}
          FROM translations
-         WHERE marked_for_export = 1
+         WHERE ?2 = 0 OR marked_for_export = 1
          ORDER BY id DESC
          LIMIT ?1"
-    } else {
-        "SELECT id, source_text, translated_text, source_lang, target_lang, created_at, marked_for_export
-         FROM translations
-         ORDER BY id DESC
-         LIMIT ?1"
-    };
+    );
 
-    let mut stmt = conn.prepare(sql).map_err(|error| {
+    let mut stmt = conn.prepare(&sql).map_err(|error| {
         db_error(
             "Could not prepare translation history query",
             error,
@@ -359,7 +361,7 @@ pub(crate) fn list_translations(
     })?;
 
     let rows = stmt
-        .query_map([i64::from(limit)], row_to_entry)
+        .query_map((i64::from(limit), export_only), row_to_entry)
         .map_err(|error| {
             db_error(
                 "Could not query translation history",
@@ -388,12 +390,9 @@ pub(crate) fn list_translations(
 
 pub(crate) fn list_export_translations(conn: &Connection) -> Result<Vec<HistoryEntry>, String> {
     let mut stmt = conn
-        .prepare(
-            "SELECT id, source_text, translated_text, source_lang, target_lang, created_at, marked_for_export
-             FROM translations
-             WHERE marked_for_export = 1
-             ORDER BY id ASC",
-        )
+        .prepare(&format!(
+            "SELECT {ENTRY_COLUMNS} FROM translations WHERE marked_for_export = 1 ORDER BY id ASC"
+        ))
         .map_err(|error| {
             db_error(
                 "Could not prepare export history query",
@@ -419,11 +418,24 @@ pub(crate) fn list_export_translations(conn: &Connection) -> Result<Vec<HistoryE
     })
 }
 
+/// Runs a database operation on a blocking worker so SQLite never stalls the async runtime.
+async fn run_db<T: Send + 'static>(
+    app: AppHandle,
+    failure: &'static str,
+    op: impl FnOnce(&Connection) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    spawn_blocking(move || app.state::<HistoryState>().with_connection(&app, op))
+        .await
+        .map_err(|error| db_error("History worker failed", error, failure))?
+}
+
 pub(crate) async fn fetch_export_batch(
     app: AppHandle,
 ) -> Result<(Vec<HistoryEntry>, String), String> {
-    spawn_blocking(move || {
-        app.state::<HistoryState>().with_connection(&app, |conn| {
+    run_db(
+        app,
+        "Не вдалося завантажити позначені записи для експорту.",
+        |conn| {
             let entries = list_export_translations(conn)?;
             let date: String = conn
                 .query_one(
@@ -439,16 +451,9 @@ pub(crate) async fn fetch_export_batch(
                     )
                 })?;
             Ok((entries, date))
-        })
-    })
+        },
+    )
     .await
-    .map_err(|error| {
-        db_error(
-            "History export worker failed",
-            error,
-            "Не вдалося завантажити позначені записи для експорту.",
-        )
-    })?
 }
 
 pub(crate) async fn record_translation(
@@ -458,8 +463,10 @@ pub(crate) async fn record_translation(
     source_lang: &'static str,
     target_lang: &'static str,
 ) -> Result<HistoryEntry, String> {
-    spawn_blocking(move || {
-        app.state::<HistoryState>().with_connection(&app, |conn| {
+    run_db(
+        app,
+        "Не вдалося зберегти переклад в історію.",
+        move |conn| {
             insert_translation(
                 conn,
                 &source_text,
@@ -467,56 +474,9 @@ pub(crate) async fn record_translation(
                 source_lang,
                 target_lang,
             )
-        })
-    })
+        },
+    )
     .await
-    .map_err(|error| {
-        db_error(
-            "History write worker failed",
-            error,
-            "Не вдалося зберегти переклад в історію.",
-        )
-    })?
-}
-
-pub(crate) async fn fetch_history(
-    app: AppHandle,
-    query: Option<String>,
-    export_only: bool,
-    limit: u32,
-) -> Result<HistoryPage, String> {
-    spawn_blocking(move || {
-        app.state::<HistoryState>().with_connection(&app, |conn| {
-            list_translations(conn, query.as_deref(), export_only, limit)
-        })
-    })
-    .await
-    .map_err(|error| {
-        db_error(
-            "History read worker failed",
-            error,
-            "Не вдалося завантажити історію перекладів.",
-        )
-    })?
-}
-
-pub(crate) async fn update_export_mark(
-    app: AppHandle,
-    id: u32,
-    marked: bool,
-) -> Result<HistoryEntry, String> {
-    spawn_blocking(move || {
-        app.state::<HistoryState>()
-            .with_connection(&app, |conn| set_translation_export_mark(conn, id, marked))
-    })
-    .await
-    .map_err(|error| {
-        db_error(
-            "History update worker failed",
-            error,
-            "Не вдалося оновити позначку для експорту.",
-        )
-    })?
 }
 
 #[tauri::command]
@@ -534,11 +494,11 @@ pub(crate) async fn list_history(
     let limit = limit
         .unwrap_or(DEFAULT_HISTORY_LIMIT)
         .min(MAX_HISTORY_LIMIT);
-    fetch_history(
+    let export_only = export_only.unwrap_or(false);
+    run_db(
         window.app_handle().clone(),
-        query,
-        export_only.unwrap_or(false),
-        limit,
+        "Не вдалося завантажити історію перекладів.",
+        move |conn| list_translations(conn, query.as_deref(), export_only, limit),
     )
     .await
 }
@@ -554,10 +514,18 @@ pub(crate) async fn set_history_export_mark(
         return Err("Позначення записів недоступне у цьому вікні.".into());
     }
 
-    let entry = update_export_mark(window.app_handle().clone(), id, marked).await?;
-    let _ = window
-        .app_handle()
-        .emit_to(MAIN_LABEL, "history-updated", ());
+    let entry = run_db(
+        window.app_handle().clone(),
+        "Не вдалося оновити позначку для експорту.",
+        move |conn| set_translation_export_mark(conn, id, marked),
+    )
+    .await?;
+    let app = window.app_handle();
+    let _ = app.emit_to(MAIN_LABEL, "history-updated", ());
+    // The same entry can be shown in both windows; keep their export marks in sync.
+    for label in [MAIN_LABEL, result_window::LABEL] {
+        let _ = app.emit_to(label, HISTORY_ENTRY_UPDATED_EVENT, &entry);
+    }
     Ok(entry)
 }
 

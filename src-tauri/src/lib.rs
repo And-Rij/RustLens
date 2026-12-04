@@ -66,6 +66,14 @@ pub fn run() {
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             tray::show_main(app);
         }))
+        // Release builds have no console; keep technical failure causes in the app log dir.
+        .plugin(
+            tauri_plugin_log::Builder::new()
+                .level(tauri_plugin_log::log::LevelFilter::Info)
+                .timezone_strategy(tauri_plugin_log::TimezoneStrategy::UseLocal)
+                .max_file_size(1_000_000)
+                .build(),
+        )
         .invoke_handler(builder.invoke_handler())
         .on_window_event(|window, event| {
             if window.label() != capture::MAIN_LABEL {

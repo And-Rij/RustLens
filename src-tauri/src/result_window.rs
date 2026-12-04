@@ -2,6 +2,7 @@ use tauri::{
     AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, PhysicalSize, WebviewUrl,
     WebviewWindow, WebviewWindowBuilder,
 };
+use tauri_plugin_log::log;
 
 use crate::geometry::{Rect, result_window_rect};
 
@@ -38,7 +39,7 @@ pub(crate) fn open(app: &AppHandle, selection: Rect) -> Result<(), String> {
     }
 
     if let Err(error) = window.set_focus() {
-        eprintln!("Failed to focus the result window: {error}");
+        log::error!("Failed to focus the result window: {error}");
     }
 
     Ok(())
@@ -52,7 +53,7 @@ pub(crate) fn hide_result_window(window: WebviewWindow) -> Result<(), String> {
     }
 
     window.hide().map_err(|error| {
-        eprintln!("Failed to hide the result window: {error}");
+        log::error!("Failed to hide the result window: {error}");
         "Не вдалося закрити вікно результату.".into()
     })
 }

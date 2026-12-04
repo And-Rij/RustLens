@@ -29,10 +29,10 @@ export const commands = {
 
 /* Types */
 export type AppSettings = {
-	model?: string,
-	languages?: TranslationLanguages,
-	theme?: ThemeMode,
-	shortcut?: string,
+	model: string,
+	languages: TranslationLanguages,
+	theme: ThemeMode,
+	shortcut: string,
 };
 
 export type ExportResult = {

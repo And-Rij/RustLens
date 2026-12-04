@@ -1,8 +1,15 @@
 //! Overlay window lifecycle: created hidden, shown once its frame is painted.
 
 use tauri::{AppHandle, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindowBuilder};
+use tauri_plugin_log::log;
 
 pub(crate) const LABEL: &str = "overlay";
+const OPEN_FAILED: &str = "Не вдалося відкрити вікно виділення. Перезапустіть RustLens.";
+
+fn open_failed(error: tauri::Error) -> String {
+    log::error!("Overlay window setup failed: {error}");
+    OPEN_FAILED.into()
+}
 
 pub(crate) fn create(
     app: &AppHandle,
@@ -28,15 +35,15 @@ pub(crate) fn create(
     // Shown by JS after the frame is decoded, otherwise the user sees a black flash.
     .visible(false)
     .build()
-    .map_err(|error| format!("Не вдалося відкрити вікно виділення: {error}"))?;
+    .map_err(open_failed)?;
 
     overlay
         .set_position(PhysicalPosition::new(origin.0, origin.1))
-        .map_err(|error| error.to_string())?;
+        .map_err(open_failed)?;
 
     overlay
         .set_size(PhysicalSize::new(width, height))
-        .map_err(|error| error.to_string())
+        .map_err(open_failed)
 }
 
 pub(crate) fn show(app: &AppHandle) -> Result<(), String> {
@@ -44,9 +51,9 @@ pub(crate) fn show(app: &AppHandle) -> Result<(), String> {
         .get_webview_window(LABEL)
         .ok_or("Вікно виділення недоступне.")?;
 
-    overlay.show().map_err(|error| error.to_string())?;
+    overlay.show().map_err(open_failed)?;
 
-    overlay.set_focus().map_err(|error| error.to_string())
+    overlay.set_focus().map_err(open_failed)
 }
 
 pub(crate) fn close(app: &AppHandle) {

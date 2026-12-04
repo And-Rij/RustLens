@@ -1,6 +1,7 @@
 //! Global capture shortcut registration, dynamic rebinding, and pause-while-recording.
 
 use std::{str::FromStr, sync::Mutex};
+use tauri_plugin_log::log;
 
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut};
@@ -11,7 +12,6 @@ pub(crate) const DEFAULT_SHORTCUT: &str = "Ctrl+Shift+L";
 struct ShortcutInner {
     active: String,
     registered: bool,
-    paused: bool,
     startup_error: Option<String>,
 }
 
@@ -20,7 +20,6 @@ impl Default for ShortcutInner {
         Self {
             active: DEFAULT_SHORTCUT.to_string(),
             registered: false,
-            paused: false,
             startup_error: None,
         }
     }
@@ -104,8 +103,10 @@ pub(crate) fn register_initial(app: &AppHandle, configured: &str) -> String {
     let startup_error = match app.global_shortcut().register(shortcut) {
         Ok(()) => None,
         Err(error) => {
-            eprintln!("Failed to register initial shortcut {canonical}: {error}");
-            Some(format!("Не вдалося зареєструвати {canonical}: {error}"))
+            log::error!("Failed to register initial shortcut {canonical}: {error}");
+            Some(format!(
+                "Не вдалося зареєструвати {canonical}: комбінація зайнята іншою програмою або системою."
+            ))
         }
     };
 
@@ -113,7 +114,6 @@ pub(crate) fn register_initial(app: &AppHandle, configured: &str) -> String {
     if let Ok(mut inner) = state.lock() {
         inner.active = canonical.clone();
         inner.registered = startup_error.is_none();
-        inner.paused = false;
         inner.startup_error = startup_error;
     }
 
@@ -138,7 +138,6 @@ pub(crate) fn rebind(app: &AppHandle, next: &str) -> Result<String, String> {
             let mut inner = state.lock()?;
             inner.active = canonical.clone();
             inner.registered = true;
-            inner.paused = false;
             inner.startup_error = None;
             drop(inner);
 
@@ -146,14 +145,13 @@ pub(crate) fn rebind(app: &AppHandle, next: &str) -> Result<String, String> {
             Ok(canonical)
         }
         Err(error) => {
-            eprintln!("Failed to register shortcut {canonical}: {error}");
+            log::error!("Failed to register shortcut {canonical}: {error}");
             let restored = parse_allowed(&prev_active)
                 .ok()
                 .is_some_and(|(prev, _)| app.global_shortcut().register(prev).is_ok());
 
             if let Ok(mut inner) = state.lock() {
                 inner.registered = restored;
-                inner.paused = false;
                 inner.startup_error = if restored {
                     None
                 } else {
@@ -186,17 +184,13 @@ pub fn set_shortcut_paused(
     paused: bool,
 ) -> Result<(), String> {
     if paused {
-        let mut inner = state.lock()?;
-        inner.paused = true;
-        inner.registered = false;
-        drop(inner);
+        state.lock()?.registered = false;
         let _ = app.global_shortcut().unregister_all();
         return Ok(());
     }
 
     let (active, should_register) = {
-        let mut inner = state.lock()?;
-        inner.paused = false;
+        let inner = state.lock()?;
         (inner.active.clone(), !inner.registered)
     };
 
@@ -216,7 +210,10 @@ pub fn set_shortcut_paused(
         }
         Err(error) => {
             inner.registered = false;
-            let message = format!("Не вдалося відновити {active}: {error}");
+            log::error!("Failed to restore shortcut {active}: {error}");
+            let message = format!(
+                "Не вдалося відновити {active}: комбінація зайнята іншою програмою або системою."
+            );
             inner.startup_error = Some(message.clone());
             Err(message)
         }

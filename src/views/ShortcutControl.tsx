@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { RotateCcw } from "lucide-react";
 import { setShortcutPaused } from "@/api/capture-api";
 import { Button } from "@/components/ui/button";
@@ -86,6 +86,8 @@ export default function ShortcutControl({
   const [recording, setRecording] = useState(false);
   const [hint, setHint] = useState<string | null>(null);
   const submittedRef = useRef(false);
+  // Parent passes a fresh callback each render; it must not restart recording (pause/unpause).
+  const submit = useEffectEvent((shortcut: string) => onChange(shortcut));
 
   useEffect(() => {
     if (!recording) return;
@@ -128,7 +130,7 @@ export default function ShortcutControl({
       submittedRef.current = true;
       setRecording(false);
       setHint(null);
-      onChange(parsed.shortcut);
+      submit(parsed.shortcut);
     };
 
     window.addEventListener("keydown", onKeyDown, true);
@@ -141,7 +143,7 @@ export default function ShortcutControl({
         void setShortcutPaused(false).catch(() => {});
       }
     };
-  }, [recording, onChange]);
+  }, [recording]);
 
   return (
     <div className="flex flex-col gap-2">
@@ -180,9 +182,10 @@ export default function ShortcutControl({
           ) : null}
         </div>
       </div>
-      {hint ? (
+      {hint || recording ? (
         <p role="status" className="text-xs text-muted-foreground">
-          {hint}
+          {hint ??
+            "Якщо нічого не відбувається — комбінацію зайнято іншою програмою. Esc — скасувати."}
         </p>
       ) : null}
     </div>

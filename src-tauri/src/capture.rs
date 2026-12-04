@@ -5,6 +5,7 @@ use std::{
     },
     time::Duration,
 };
+use tauri_plugin_log::log;
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use image::{DynamicImage, ImageEncoder, RgbaImage};
@@ -19,6 +20,13 @@ use crate::{
 
 pub(crate) const MAIN_LABEL: &str = "main";
 const FRAME_CLOSED: &str = "Кадр уже закрито. Почніть виділення знову.";
+const CAPTURE_FAILED: &str =
+    "Не вдалося захопити екран. Спробуйте віконний або borderless режим гри.";
+
+fn capture_failed(error: impl std::fmt::Display) -> String {
+    log::error!("Screen capture failed: {error}");
+    CAPTURE_FAILED.into()
+}
 
 #[derive(Debug)]
 pub struct Frame {
@@ -230,7 +238,10 @@ fn preview_of(width: u32, height: u32, rgba: &[u8]) -> Result<FramePreview, Stri
 
     image::codecs::png::PngEncoder::new(&mut png)
         .write_image(rgba, width, height, image::ExtendedColorType::Rgba8)
-        .map_err(|error| format!("Не вдалося підготувати зображення: {error}"))?;
+        .map_err(|error| {
+            log::error!("PNG preview encoding failed: {error}");
+            "Не вдалося підготувати зображення.".to_string()
+        })?;
 
     Ok(FramePreview {
         width,
@@ -245,17 +256,26 @@ pub async fn start_capture(app: tauri::AppHandle) -> Result<(), String> {
     begin_capture(&app).await
 }
 
+// Async + spawn_blocking: sync commands run on the main thread, and PNG-encoding a full
+// monitor frame there would freeze every window.
 #[tauri::command]
 #[specta::specta]
-pub fn get_capture_frame(
-    window: WebviewWindow,
-    state: tauri::State<'_, CaptureState>,
-) -> Result<FramePreview, String> {
+pub async fn get_capture_frame(window: WebviewWindow) -> Result<FramePreview, String> {
     if window.label() != overlay::LABEL {
         return Err("Кадр доступний лише у вікні виділення.".into());
     }
 
-    state.frame_preview()
+    let app = window.app_handle().clone();
+    encode_off_main_thread(move || app.state::<CaptureState>().frame_preview()).await
+}
+
+async fn encode_off_main_thread<T: Send + 'static>(
+    encode: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    spawn_blocking(encode).await.map_err(|error| {
+        log::error!("Preview worker failed: {error}");
+        "Не вдалося підготувати зображення.".to_string()
+    })?
 }
 
 #[tauri::command]
@@ -305,7 +325,7 @@ pub async fn submit_selection(
     }
 
     if let Err(error) = result_window::open(app, screen_rect) {
-        eprintln!("Failed to open the result window: {error}");
+        log::error!("Failed to open the result window: {error}");
         if let Some(main) = main {
             let _ = main.show();
             let _ = main.unminimize();
@@ -321,10 +341,8 @@ pub async fn submit_selection(
 
 #[tauri::command]
 #[specta::specta]
-pub fn get_fragment(
-    state: tauri::State<'_, CaptureState>,
-) -> Result<Option<FragmentPreview>, String> {
-    state.fragment_preview()
+pub async fn get_fragment(app: AppHandle) -> Result<Option<FragmentPreview>, String> {
+    encode_off_main_thread(move || app.state::<CaptureState>().fragment_preview()).await
 }
 
 #[tauri::command]
@@ -363,12 +381,12 @@ async fn capture_into_state(app: &AppHandle, state: &CaptureState) -> Result<(),
         .get_webview_window(MAIN_LABEL)
         .ok_or("Головне вікно недоступне.")?;
 
-    let cursor = app.cursor_position().map_err(|error| error.to_string())?;
+    let cursor = app.cursor_position().map_err(capture_failed)?;
     let point = (cursor.x as i32, cursor.y as i32);
 
     let monitor = monitor_rect_at(point)?;
-    let visible = main.is_visible().map_err(|error| error.to_string())?
-        && !main.is_minimized().map_err(|error| error.to_string())?;
+    let visible = main.is_visible().map_err(capture_failed)?
+        && !main.is_minimized().map_err(capture_failed)?;
 
     state.set_main_was_visible(visible);
 
@@ -376,15 +394,15 @@ async fn capture_into_state(app: &AppHandle, state: &CaptureState) -> Result<(),
     let needs_hide = visible && window_rect(&main)?.intersects(monitor);
 
     if needs_hide {
-        main.hide().map_err(|error| error.to_string())?;
+        main.hide().map_err(capture_failed)?;
     }
 
     let mut result_overlaps_monitor = false;
     if let Some(result) = app.get_webview_window(result_window::LABEL)
-        && result.is_visible().map_err(|error| error.to_string())?
+        && result.is_visible().map_err(capture_failed)?
     {
         result_overlaps_monitor = window_rect(&result)?.intersects(monitor);
-        result.hide().map_err(|error| error.to_string())?;
+        result.hide().map_err(capture_failed)?;
         state.result_was_visible.store(true, Ordering::SeqCst);
     }
 
@@ -395,7 +413,7 @@ async fn capture_into_state(app: &AppHandle, state: &CaptureState) -> Result<(),
 
     let frame = spawn_blocking(move || capture_monitor_at(point))
         .await
-        .map_err(|error| error.to_string())??;
+        .map_err(capture_failed)??;
 
     if is_blank(&frame) {
         return Err(
@@ -456,19 +474,19 @@ fn restore_main(app: &AppHandle) {
 }
 
 fn monitor_rect_at(point: (i32, i32)) -> Result<Rect, String> {
-    let monitor = Monitor::from_point(point.0, point.1).map_err(|error| error.to_string())?;
+    let monitor = Monitor::from_point(point.0, point.1).map_err(capture_failed)?;
 
     Ok(Rect::new(
-        monitor.x().map_err(|error| error.to_string())? as i64,
-        monitor.y().map_err(|error| error.to_string())? as i64,
-        monitor.width().map_err(|error| error.to_string())? as i64,
-        monitor.height().map_err(|error| error.to_string())? as i64,
+        monitor.x().map_err(capture_failed)? as i64,
+        monitor.y().map_err(capture_failed)? as i64,
+        monitor.width().map_err(capture_failed)? as i64,
+        monitor.height().map_err(capture_failed)? as i64,
     ))
 }
 
 fn window_rect(window: &WebviewWindow) -> Result<Rect, String> {
-    let position = window.outer_position().map_err(|error| error.to_string())?;
-    let size = window.outer_size().map_err(|error| error.to_string())?;
+    let position = window.outer_position().map_err(capture_failed)?;
+    let size = window.outer_size().map_err(capture_failed)?;
 
     Ok(Rect::new(
         position.x as i64,
@@ -479,14 +497,14 @@ fn window_rect(window: &WebviewWindow) -> Result<Rect, String> {
 }
 
 pub fn capture_monitor_at(point: (i32, i32)) -> Result<Frame, String> {
-    let monitor = Monitor::from_point(point.0, point.1).map_err(|error| error.to_string())?;
+    let monitor = Monitor::from_point(point.0, point.1).map_err(capture_failed)?;
 
     let origin = (
-        monitor.x().map_err(|error| error.to_string())?,
-        monitor.y().map_err(|error| error.to_string())?,
+        monitor.x().map_err(capture_failed)?,
+        monitor.y().map_err(capture_failed)?,
     );
 
-    let image = monitor.capture_image().map_err(|error| error.to_string())?;
+    let image = monitor.capture_image().map_err(capture_failed)?;
 
     let (width, height) = image.dimensions();
 

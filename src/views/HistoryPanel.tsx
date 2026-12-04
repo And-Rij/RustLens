@@ -31,6 +31,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Separator } from "@/components/ui/separator";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { useTauriEvent } from "@/hooks/use-tauri-event";
 
 type HistoryFilter = "all" | "export";
 
@@ -55,6 +56,33 @@ const timestampFormatter = new Intl.DateTimeFormat("uk-UA", {
 function formatTimestamp(iso: string): string {
   const date = new Date(iso);
   return Number.isNaN(date.getTime()) ? iso : timestampFormatter.format(date);
+}
+
+function describePage(page: HistoryPage, query: string, filter: HistoryFilter): string {
+  const shown = page.entries.length;
+
+  if (query !== "") {
+    if (filter === "export") {
+      return shown < page.matched
+        ? `У добірці до експорту показано ${shown} із ${page.matched} знайдених (позначено ${page.exportTotal}).`
+        : `У добірці до експорту знайдено ${page.matched} із ${page.exportTotal}.`;
+    }
+    return shown < page.matched
+      ? `Показано ${shown} із ${page.matched} знайдених (усього ${page.total}).`
+      : `Знайдено ${page.matched} з ${page.total}.`;
+  }
+
+  if (filter === "export") {
+    if (page.exportTotal === 0) return "Фраз до експорту ще немає.";
+    return shown < page.exportTotal
+      ? `До експорту показано ${shown} із ${page.exportTotal}.`
+      : `Позначено до експорту: ${page.exportTotal}.`;
+  }
+
+  if (page.total === 0) return "Успішні переклади зберігаються локально.";
+  return shown < page.total
+    ? `Показано ${shown} із ${page.total} збережених.`
+    : `Збережено записів: ${page.total}.`;
 }
 
 export default function HistoryPanel() {
@@ -116,33 +144,14 @@ export default function HistoryPanel() {
     return () => window.clearTimeout(timer);
   }, [filter, load, query]);
 
-  const refreshCurrent = useEffectEvent(() => {
-    load(query, filter);
-  });
+  const refreshCurrent = useEffectEvent(() => load(query, filter));
+
+  useTauriEvent(onHistoryUpdated, () => load(query, filter));
 
   useEffect(() => {
-    let disposed = false;
-    let unlisten: (() => void) | undefined;
-
-    function refresh() {
-      if (!disposed) {
-        refreshCurrent();
-      }
-    }
-
-    void onHistoryUpdated(refresh)
-      .then((stop) => {
-        if (disposed) stop();
-        else unlisten = stop;
-      })
-      .catch(() => {});
-
+    const refresh = () => refreshCurrent();
     window.addEventListener("focus", refresh);
-    return () => {
-      disposed = true;
-      unlisten?.();
-      window.removeEventListener("focus", refresh);
-    };
+    return () => window.removeEventListener("focus", refresh);
   }, []);
 
   const clearSearch = useCallback(() => {
@@ -206,27 +215,9 @@ export default function HistoryPanel() {
     }
   }, [revealing]);
 
-  const description = !loaded
-    ? "Останні збережені переклади."
-    : activeQuery !== ""
-      ? activeFilter === "export"
-        ? page.entries.length < page.matched
-          ? `У добірці до експорту показано ${page.entries.length} із ${page.matched} знайдених (позначено ${page.exportTotal}).`
-          : `У добірці до експорту знайдено ${page.matched} із ${page.exportTotal}.`
-        : page.entries.length < page.matched
-          ? `Показано ${page.entries.length} із ${page.matched} знайдених (усього ${page.total}).`
-          : `Знайдено ${page.matched} з ${page.total}.`
-      : activeFilter === "export"
-        ? page.exportTotal === 0
-          ? "Фраз до експорту ще немає."
-          : page.entries.length < page.exportTotal
-            ? `До експорту показано ${page.entries.length} із ${page.exportTotal}.`
-            : `Позначено до експорту: ${page.exportTotal}.`
-        : page.total === 0
-          ? "Успішні переклади зберігаються локально."
-          : page.entries.length < page.total
-            ? `Показано ${page.entries.length} із ${page.total} збережених.`
-            : `Збережено записів: ${page.total}.`;
+  const description = loaded
+    ? describePage(page, activeQuery, activeFilter)
+    : "Останні збережені переклади.";
 
   return (
     <Card>
