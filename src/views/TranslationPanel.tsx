@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { startTransition, useActionState, useEffect, useRef, useState, type ReactNode } from "react";
 import { Bookmark, BookmarkCheck } from "lucide-react";
 import {
   errorMessage,
@@ -18,22 +18,54 @@ type Models =
   | { status: "ready"; items: TranslationModel[] }
   | { status: "error"; message: string };
 
+type TranslationRequest = {
+  source: string;
+  model: string;
+  languages: TranslationLanguages;
+};
+
 type Translation =
   | { status: "idle" }
-  | { status: "loading" }
   | {
       status: "ready";
-      source: string;
-      model: string;
-      languages: TranslationLanguages;
+      request: TranslationRequest;
       text: string;
       historyId: number | null;
       historyError: string | null;
-      markedForExport: boolean;
-      exportUpdating: boolean;
-      exportError: string | null;
     }
-  | { status: "error"; message: string };
+  | { status: "error"; request: TranslationRequest; message: string };
+
+type ExportMark = {
+  historyId: number;
+  marked: boolean;
+  updating: boolean;
+  error: string | null;
+};
+
+// Errors become state instead of being thrown: a rejected action would need an Error Boundary.
+async function runTranslation(_previous: Translation, request: TranslationRequest): Promise<Translation> {
+  try {
+    const result = await translateText(request.model, request.source, request.languages);
+    return {
+      status: "ready",
+      request,
+      text: result.text,
+      historyId: result.historyId,
+      historyError: result.historyError,
+    };
+  } catch (error) {
+    return { status: "error", request, message: errorMessage(error) };
+  }
+}
+
+function sameRequest(a: TranslationRequest, b: TranslationRequest): boolean {
+  return (
+    a.source === b.source &&
+    a.model === b.model &&
+    a.languages.source === b.languages.source &&
+    a.languages.target === b.languages.target
+  );
+}
 
 export type TranslationSettings = {
   model: string;
@@ -66,8 +98,9 @@ export default function TranslationPanel({
 }) {
   const [models, setModels] = useState<Models>({ status: "loading" });
   const [revision, setRevision] = useState(0);
-  const [translation, setTranslation] = useState<Translation>({ status: "idle" });
-  const request = useRef<"idle" | "pending" | "finished">("idle");
+  const [translation, translate, translating] = useActionState(runTranslation, { status: "idle" });
+  const [exportMark, setExportMark] = useState<ExportMark | null>(null);
+  const autoTranslated = useRef(false);
 
   useEffect(() => {
     let current = true;
@@ -83,16 +116,6 @@ export default function TranslationPanel({
     };
   }, [revision]);
 
-  useTauriEvent(
-    (callback) => onHistoryEntryUpdated(compact ? "result" : "main", callback),
-    (entry: HistoryEntry) =>
-      setTranslation((current) =>
-        current.status === "ready" && current.historyId === entry.id
-          ? { ...current, markedForExport: entry.markedForExport }
-          : current,
-      ),
-  );
-
   const availableModels = models.status === "ready" ? models.items : [];
   const loadedModels = availableModels.filter(({ loaded }) => loaded);
   const defaultLoadedModel = compact && loadedModels.length === 1 ? loadedModels[0] : undefined;
@@ -105,133 +128,96 @@ export default function TranslationPanel({
   const sameLanguage = languages.source === languages.target;
   const source = text.trim();
   const canTranslate = source !== "" && model !== "" && !sameLanguage;
-  const translating = translation.status === "loading";
-  const hasCurrentResult =
-    translation.status === "ready" &&
-    translation.source === source &&
-    translation.model === model &&
-    translation.languages.source === languages.source &&
-    translation.languages.target === languages.target;
+  const request: TranslationRequest = { source, model, languages };
+  // A result or error is shown only for the text, model and languages it was produced for.
+  const current =
+    translation.status !== "idle" && sameRequest(translation.request, request) ? translation : null;
+  const historyId = current?.status === "ready" ? current.historyId : null;
+  const mark =
+    historyId !== null && exportMark?.historyId === historyId
+      ? exportMark
+      : { historyId, marked: false, updating: false, error: null };
 
-  const translate = useCallback(async () => {
-    if (!canTranslate || request.current === "pending") return;
+  function startTranslation() {
+    if (canTranslate) startTransition(() => translate(request));
+  }
 
-    request.current = "pending";
-    setTranslation({ status: "loading" });
+  useTauriEvent(
+    (callback) => onHistoryEntryUpdated(compact ? "result" : "main", callback),
+    (entry: HistoryEntry) => {
+      if (entry.id !== historyId) return;
+      setExportMark((previous) => ({
+        historyId: entry.id,
+        marked: entry.markedForExport,
+        updating: previous?.historyId === entry.id && previous.updating,
+        error: null,
+      }));
+    },
+  );
+
+  async function toggleExportMark() {
+    if (historyId === null || mark.updating) return;
+
+    setExportMark({ historyId, marked: mark.marked, updating: true, error: null });
     try {
-      const result = await translateText(model, source, languages);
-      setTranslation({
-        status: "ready",
-        source,
-        model,
-        languages,
-        text: result.text,
-        historyId: result.historyId,
-        historyError: result.historyError,
-        markedForExport: false,
-        exportUpdating: false,
-        exportError: null,
-      });
+      const updated = await setHistoryExportMark(historyId, !mark.marked);
+      setExportMark({ historyId, marked: updated.markedForExport, updating: false, error: null });
     } catch (error) {
-      setTranslation({ status: "error", message: errorMessage(error) });
-    } finally {
-      request.current = "finished";
+      setExportMark({ historyId, marked: mark.marked, updating: false, error: errorMessage(error) });
     }
-  }, [canTranslate, languages, model, source]);
-
-  const toggleExportMark = useCallback(async () => {
-    if (
-      translation.status !== "ready" ||
-      translation.historyId === null ||
-      translation.exportUpdating
-    ) {
-      return;
-    }
-
-    const id = translation.historyId;
-    const nextMarked = !translation.markedForExport;
-
-    setTranslation((current) =>
-      current.status === "ready" && current.historyId === id
-        ? { ...current, exportUpdating: true, exportError: null }
-        : current,
-    );
-
-    try {
-      const updated = await setHistoryExportMark(id, nextMarked);
-      setTranslation((current) =>
-        current.status === "ready" && current.historyId === id
-          ? {
-              ...current,
-              markedForExport: updated.markedForExport,
-              exportUpdating: false,
-              exportError: null,
-            }
-          : current,
-      );
-    } catch (error) {
-      setTranslation((current) =>
-        current.status === "ready" && current.historyId === id
-          ? {
-              ...current,
-              exportUpdating: false,
-              exportError: errorMessage(error),
-            }
-          : current,
-      );
-    }
-  }, [translation]);
+  }
 
   useEffect(() => {
-    if (compact && settingsReady && !edited && modelLoaded && canTranslate && request.current === "idle") {
-      void translate();
+    if (compact && settingsReady && !edited && modelLoaded && canTranslate && !autoTranslated.current) {
+      autoTranslated.current = true;
+      startTransition(() => translate({ source, model, languages }));
     }
-  }, [canTranslate, compact, edited, modelLoaded, settingsReady, translate]);
+  }, [canTranslate, compact, edited, modelLoaded, settingsReady, source, model, languages, translate]);
 
   const feedback = (
     <>
       {translating ? (
         <p role="status" className="text-sm text-muted-foreground">Перекладаємо…</p>
       ) : null}
-      {translation.status === "error" ? (
+      {current?.status === "error" ? (
         <Alert variant="destructive" role="alert">
           <AlertTitle>Помилка перекладу</AlertTitle>
-          <AlertDescription>{translation.message}</AlertDescription>
+          <AlertDescription>{current.message}</AlertDescription>
         </Alert>
       ) : null}
-      {hasCurrentResult ? (
+      {current?.status === "ready" ? (
         <div className="flex flex-col gap-2">
           <div className="flex items-center justify-between gap-2">
             <h2 className="text-sm font-medium">Переклад</h2>
-            {translation.historyId !== null ? (
+            {historyId !== null ? (
               <Button
                 type="button"
-                variant={translation.markedForExport ? "secondary" : "outline"}
+                variant={mark.marked ? "secondary" : "outline"}
                 size="sm"
-                aria-pressed={translation.markedForExport}
-                disabled={translation.exportUpdating}
+                aria-pressed={mark.marked}
+                disabled={mark.updating}
                 onClick={() => void toggleExportMark()}
               >
-                {translation.markedForExport ? (
+                {mark.marked ? (
                   <BookmarkCheck data-icon="inline-start" aria-hidden="true" />
                 ) : (
                   <Bookmark data-icon="inline-start" aria-hidden="true" />
                 )}
-                {translation.markedForExport ? "В експорті" : "До експорту"}
+                {mark.marked ? "В експорті" : "До експорту"}
               </Button>
             ) : null}
           </div>
-          <p className="whitespace-pre-wrap text-sm leading-relaxed">{translation.text}</p>
-          {translation.historyError ? (
+          <p className="whitespace-pre-wrap text-sm leading-relaxed">{current.text}</p>
+          {current.historyError ? (
             <Alert variant="destructive" role="alert">
               <AlertTitle>Не вдалося зберегти в історію</AlertTitle>
-              <AlertDescription>{translation.historyError}</AlertDescription>
+              <AlertDescription>{current.historyError}</AlertDescription>
             </Alert>
           ) : null}
-          {translation.exportError ? (
+          {mark.error ? (
             <Alert variant="destructive" role="alert">
               <AlertTitle>Не вдалося оновити позначку</AlertTitle>
-              <AlertDescription>{translation.exportError}</AlertDescription>
+              <AlertDescription>{mark.error}</AlertDescription>
             </Alert>
           ) : null}
         </div>
@@ -264,7 +250,6 @@ export default function TranslationPanel({
                   ...settings,
                   languages: { ...languages, [field]: language.code },
                 });
-                setTranslation({ status: "idle" });
               }}
             >
               {languageOptions.filter(({ code }) => field === "target" || code !== "uk").map(
@@ -292,7 +277,6 @@ export default function TranslationPanel({
           disabled={translating || availableModels.length === 0}
           onChange={(event) => {
             onSettingsChange({ ...settings, model: event.target.value });
-            setTranslation({ status: "idle" });
           }}
         >
           <NativeSelectOption value="" disabled>
@@ -315,7 +299,7 @@ export default function TranslationPanel({
         </p>
       ) : null}
       <div className="flex flex-wrap gap-2">
-        <Button type="button" disabled={!canTranslate || translating} onClick={translate}>
+        <Button type="button" disabled={!canTranslate || translating} onClick={startTranslation}>
           Перекласти
         </Button>
         <Button

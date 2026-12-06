@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { startTransition, useCallback, useEffect, useOptimistic, useRef, useState } from "react";
 import { Monitor, Moon, Sun, X } from "lucide-react";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -43,10 +43,13 @@ function App({ compact }: { compact: boolean }) {
   const [captureProblem, setCaptureProblem] = useState<Problem | null>(null);
   const [settingsProblem, setSettingsProblem] = useState<Problem | null>(null);
   const [fragment, setFragment] = useState<FragmentPreview | null>(null);
-  const [settings, setSettings] = useState<AppSettings>(defaultSettings);
+  // `confirmedSettings` is what Rust has saved; `settings` adds the in-flight edit on top and
+  // falls back to the confirmed value by itself when a save fails.
+  const [confirmedSettings, setConfirmedSettings] = useState<AppSettings>(defaultSettings);
+  const [settings, setOptimisticSettings] = useOptimistic(confirmedSettings);
   const [settingsReady, setSettingsReady] = useState(false);
-  const confirmedSettings = useRef<AppSettings>(defaultSettings);
-  const latestSettingsRequest = useRef(0);
+  // Once Rust has broadcast or confirmed settings, the slower initial load must not overwrite them.
+  const settingsSynced = useRef(false);
 
   useEffect(() => {
     if (compact) return;
@@ -151,17 +154,15 @@ function App({ compact }: { compact: boolean }) {
 
   useEffect(() => {
     let disposed = false;
-    const request = ++latestSettingsRequest.current;
 
     void getSettings()
       .then((saved) => {
-        if (disposed || request !== latestSettingsRequest.current) return;
-        confirmedSettings.current = saved;
-        setSettings(saved);
+        if (disposed || settingsSynced.current) return;
+        setConfirmedSettings(saved);
         setSettingsProblem(null);
       })
       .catch((reason) => {
-        if (disposed || request !== latestSettingsRequest.current) return;
+        if (disposed || settingsSynced.current) return;
         setSettingsProblem({
           title: "Не вдалося завантажити налаштування",
           message: errorMessage(reason),
@@ -179,39 +180,33 @@ function App({ compact }: { compact: boolean }) {
   useTauriEvent(
     (callback) => onSettingsUpdated(compact ? "result" : "main", callback),
     (next: AppSettings) => {
-      // Advance the guard so any slower in-flight save/load cannot overwrite broadcast state.
-      latestSettingsRequest.current += 1;
-      confirmedSettings.current = next;
-      setSettings(next);
+      settingsSynced.current = true;
+      setConfirmedSettings(next);
       setSettingsReady(true);
     },
   );
 
-  const saveSettings = useCallback((next: AppSettings) => {
-    const request = ++latestSettingsRequest.current;
-    setSettings(next);
-    setSettingsReady(true);
+  function saveSettings(next: AppSettings) {
     setSettingsProblem(null);
-
-    void updateSettings(next)
-      .then((saved) => {
-        confirmedSettings.current = saved;
-        if (request === latestSettingsRequest.current) {
-          setSettings(saved);
-          setSettingsProblem(null);
+    startTransition(async () => {
+      setOptimisticSettings(next);
+      try {
+        const saved = await updateSettings(next);
+        settingsSynced.current = true;
+        // Updates after `await` leave the transition unless wrapped again.
+        startTransition(() => {
+          setConfirmedSettings(saved);
+          setSettingsReady(true);
           setShortcutProblem(null);
-        }
-      })
-      .catch((reason) => {
-        if (request === latestSettingsRequest.current) {
-          setSettings(confirmedSettings.current);
-          setSettingsProblem({
-            title: "Не вдалося зберегти налаштування",
-            message: errorMessage(reason),
-          });
-        }
-      });
-  }, []);
+        });
+      } catch (reason) {
+        setSettingsProblem({
+          title: "Не вдалося зберегти налаштування",
+          message: errorMessage(reason),
+        });
+      }
+    });
+  }
 
   const problem = captureProblem ?? shortcutProblem ?? settingsProblem;
   const recognizedText = fragment ? (

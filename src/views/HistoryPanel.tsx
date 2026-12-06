@@ -1,4 +1,14 @@
-import { useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
+import {
+  startTransition,
+  useActionState,
+  useCallback,
+  useEffect,
+  useEffectEvent,
+  useOptimistic,
+  useRef,
+  useState,
+  useTransition,
+} from "react";
 import { cn } from "cn";
 import {
   Bookmark,
@@ -45,9 +55,26 @@ type HistoryFilter = "all" | "export";
 
 type ExportStatus =
   | { status: "idle" }
-  | { status: "running" }
   | { status: "done"; result: ExportResult }
   | { status: "error"; message: string };
+
+// Actions return failures as state: a rejected action would need an Error Boundary.
+async function runExport(): Promise<ExportStatus> {
+  try {
+    return { status: "done", result: await exportAnkiTsv() };
+  } catch (reason: unknown) {
+    return { status: "error", message: errorMessage(reason) };
+  }
+}
+
+async function runReveal(): Promise<string | null> {
+  try {
+    await revealLastExport();
+    return null;
+  } catch (reason: unknown) {
+    return errorMessage(reason);
+  }
+}
 
 const emptyPage: HistoryPage = {
   entries: [],
@@ -103,20 +130,10 @@ export default function HistoryPanel() {
   const [actionError, setActionError] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<HistoryFilter>("all");
-  const [pendingIds, setPendingIds] = useState<number[]>([]);
-  const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
-  const [exportStatus, setExportStatus] = useState<ExportStatus>({ status: "idle" });
-  const [revealing, setRevealing] = useState(false);
+  const [exportStatus, exportAction, exporting] = useActionState(runExport, { status: "idle" });
+  const [revealError, revealAction, revealing] = useActionState(runReveal, null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const latestRequest = useRef(0);
-  const mounted = useRef(true);
-
-  useEffect(() => {
-    mounted.current = true;
-    return () => {
-      mounted.current = false;
-    };
-  }, []);
 
   const load = useCallback((search: string, nextFilter: HistoryFilter) => {
     const trimmed = search.trim();
@@ -124,7 +141,7 @@ export default function HistoryPanel() {
     setLoading(true);
     void listHistory(trimmed || null, nextFilter === "export")
       .then((result) => {
-        if (!mounted.current || request !== latestRequest.current) return;
+        if (request !== latestRequest.current) return;
         setPage(result);
         setActiveQuery(trimmed);
         setActiveFilter(nextFilter);
@@ -133,7 +150,7 @@ export default function HistoryPanel() {
         setLoading(false);
       })
       .catch((reason: unknown) => {
-        if (!mounted.current || request !== latestRequest.current) return;
+        if (request !== latestRequest.current) return;
         setError(errorMessage(reason));
         setLoaded(true);
         setLoading(false);
@@ -168,83 +185,21 @@ export default function HistoryPanel() {
     searchInputRef.current?.focus();
   }, []);
 
-  const toggleExportMark = useCallback(
-    async (entry: HistoryEntry) => {
-      if (pendingIds.includes(entry.id)) return;
+  // Rows confirm their own change here so the optimistic value never flickers back
+  // while the `history-updated` reload is still on its way.
+  const replaceEntry = useCallback((updated: HistoryEntry) => {
+    setPage((current) => ({
+      ...current,
+      entries: current.entries.map((entry) => (entry.id === updated.id ? updated : entry)),
+    }));
+  }, []);
 
-      setPendingIds((current) => [...current, entry.id]);
-      setActionError(null);
-      try {
-        await setHistoryExportMark(entry.id, !entry.markedForExport);
-      } catch (reason: unknown) {
-        if (mounted.current) {
-          setActionError(errorMessage(reason));
-        }
-      } finally {
-        if (mounted.current) {
-          setPendingIds((current) => current.filter((id) => id !== entry.id));
-        }
-      }
-    },
-    [pendingIds],
-  );
-
-  const deleteEntry = useCallback(
-    async (id: number) => {
-      if (pendingIds.includes(id)) return;
-
-      setConfirmDeleteId(null);
-      setPendingIds((current) => [...current, id]);
-      setActionError(null);
-      try {
-        await deleteHistoryEntry(id);
-      } catch (reason: unknown) {
-        if (mounted.current) {
-          setActionError(errorMessage(reason));
-        }
-      } finally {
-        if (mounted.current) {
-          setPendingIds((current) => current.filter((pending) => pending !== id));
-        }
-      }
-    },
-    [pendingIds],
-  );
-
-  const handleExport = useCallback(async () => {
-    if (exportStatus.status === "running" || page.exportTotal === 0) return;
-
-    setExportStatus({ status: "running" });
-    setActionError(null);
-    try {
-      const result = await exportAnkiTsv();
-      if (mounted.current) {
-        setExportStatus({ status: "done", result });
-      }
-    } catch (reason: unknown) {
-      if (mounted.current) {
-        setExportStatus({ status: "error", message: errorMessage(reason) });
-      }
-    }
-  }, [exportStatus.status, page.exportTotal]);
-
-  const handleRevealExport = useCallback(async () => {
-    if (revealing) return;
-
-    setRevealing(true);
-    setActionError(null);
-    try {
-      await revealLastExport();
-    } catch (reason: unknown) {
-      if (mounted.current) {
-        setActionError(errorMessage(reason));
-      }
-    } finally {
-      if (mounted.current) {
-        setRevealing(false);
-      }
-    }
-  }, [revealing]);
+  const removeEntry = useCallback((id: number) => {
+    setPage((current) => ({
+      ...current,
+      entries: current.entries.filter((entry) => entry.id !== id),
+    }));
+  }, []);
 
   const description = loaded
     ? describePage(page, activeQuery, activeFilter)
@@ -293,11 +248,11 @@ export default function HistoryPanel() {
                 type="button"
                 variant="outline"
                 size="sm"
-                disabled={page.exportTotal === 0 || exportStatus.status === "running"}
-                onClick={() => void handleExport()}
+                disabled={page.exportTotal === 0 || exporting}
+                onClick={() => startTransition(exportAction)}
               >
                 <Download data-icon="inline-start" aria-hidden="true" />
-                {exportStatus.status === "running" ? "Експортуємо…" : "Експорт в Anki"}
+                {exporting ? "Експортуємо…" : "Експорт в Anki"}
               </Button>
             </div>
             <div className="flex flex-col gap-2">
@@ -337,7 +292,7 @@ export default function HistoryPanel() {
                 variant="outline"
                 size="sm"
                 disabled={revealing}
-                onClick={() => void handleRevealExport()}
+                onClick={() => startTransition(revealAction)}
               >
                 <FolderOpen data-icon="inline-start" aria-hidden="true" />
                 Відкрити папку
@@ -348,6 +303,13 @@ export default function HistoryPanel() {
           <Alert variant="destructive" role="alert">
             <AlertTitle>Не вдалося експортувати в Anki</AlertTitle>
             <AlertDescription>{exportStatus.message}</AlertDescription>
+          </Alert>
+        ) : null}
+
+        {revealError ? (
+          <Alert variant="destructive" role="alert">
+            <AlertTitle>Не вдалося відкрити папку</AlertTitle>
+            <AlertDescription>{revealError}</AlertDescription>
           </Alert>
         ) : null}
 
@@ -422,87 +384,142 @@ export default function HistoryPanel() {
             className="flex max-h-[480px] flex-col overflow-y-auto"
           >
             {page.entries.map((entry, index) => (
-              <li key={entry.id} className="flex flex-col">
-                {index > 0 ? <Separator /> : null}
-                <div
-                  className={cn(
-                    "flex flex-col gap-2 py-4",
-                    index === 0 && "pt-0",
-                    index === page.entries.length - 1 && "pb-0",
-                  )}
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <Badge variant="secondary">
-                      {entry.sourceLang} → {entry.targetLang}
-                    </Badge>
-                    <div className="flex items-center gap-2">
-                      <time
-                        dateTime={entry.createdAt}
-                        className="text-xs text-muted-foreground tabular-nums"
-                      >
-                        {formatTimestamp(entry.createdAt)}
-                      </time>
-                      <Button
-                        type="button"
-                        variant={entry.markedForExport ? "secondary" : "outline"}
-                        size="sm"
-                        aria-pressed={entry.markedForExport}
-                        disabled={pendingIds.includes(entry.id)}
-                        onClick={() => void toggleExportMark(entry)}
-                      >
-                        {entry.markedForExport ? (
-                          <BookmarkCheck data-icon="inline-start" aria-hidden="true" />
-                        ) : (
-                          <Bookmark data-icon="inline-start" aria-hidden="true" />
-                        )}
-                        {entry.markedForExport ? "В експорті" : "До експорту"}
-                      </Button>
-                      {confirmDeleteId === entry.id ? (
-                        <Button
-                          type="button"
-                          variant="destructive"
-                          size="sm"
-                          autoFocus
-                          disabled={pendingIds.includes(entry.id)}
-                          onClick={() => void deleteEntry(entry.id)}
-                          onBlur={() => setConfirmDeleteId(null)}
-                          onKeyDown={(event) => {
-                            if (event.key === "Escape") {
-                              event.preventDefault();
-                              setConfirmDeleteId(null);
-                            }
-                          }}
-                        >
-                          <Trash2 data-icon="inline-start" aria-hidden="true" />
-                          Видалити?
-                        </Button>
-                      ) : (
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="icon-sm"
-                          aria-label="Видалити запис"
-                          title="Видалити запис"
-                          disabled={pendingIds.includes(entry.id)}
-                          onClick={() => setConfirmDeleteId(entry.id)}
-                        >
-                          <Trash2 aria-hidden="true" />
-                        </Button>
-                      )}
-                    </div>
-                  </div>
-                  <p className="whitespace-pre-wrap text-sm leading-relaxed">
-                    {entry.translatedText}
-                  </p>
-                  <p className="whitespace-pre-wrap text-sm leading-relaxed text-muted-foreground">
-                    {entry.sourceText}
-                  </p>
-                </div>
-              </li>
+              <HistoryRow
+                key={entry.id}
+                entry={entry}
+                first={index === 0}
+                last={index === page.entries.length - 1}
+                onError={setActionError}
+                onChanged={replaceEntry}
+                onDeleted={removeEntry}
+              />
             ))}
           </ul>
         ) : null}
       </CardContent>
     </Card>
+  );
+}
+
+function HistoryRow({
+  entry,
+  first,
+  last,
+  onError,
+  onChanged,
+  onDeleted,
+}: {
+  entry: HistoryEntry;
+  first: boolean;
+  last: boolean;
+  onError: (message: string | null) => void;
+  onChanged: (entry: HistoryEntry) => void;
+  onDeleted: (id: number) => void;
+}) {
+  const [shown, setShown] = useOptimistic(entry);
+  const [removing, setRemoving] = useOptimistic(false);
+  const [pending, startRowTransition] = useTransition();
+  const [confirmDelete, setConfirmDelete] = useState(false);
+
+  function toggleExportMark() {
+    const marked = !shown.markedForExport;
+    onError(null);
+    startRowTransition(async () => {
+      setShown({ ...shown, markedForExport: marked });
+      try {
+        const updated = await setHistoryExportMark(entry.id, marked);
+        startTransition(() => onChanged(updated));
+      } catch (reason: unknown) {
+        onError(errorMessage(reason));
+      }
+    });
+  }
+
+  function deleteEntry() {
+    setConfirmDelete(false);
+    onError(null);
+    startRowTransition(async () => {
+      setRemoving(true);
+      try {
+        await deleteHistoryEntry(entry.id);
+        startTransition(() => onDeleted(entry.id));
+      } catch (reason: unknown) {
+        onError(errorMessage(reason));
+      }
+    });
+  }
+
+  if (removing) return null;
+
+  return (
+    <li className="flex flex-col">
+      {first ? null : <Separator />}
+      <div className={cn("flex flex-col gap-2 py-4", first && "pt-0", last && "pb-0")}>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <Badge variant="secondary">
+            {shown.sourceLang} → {shown.targetLang}
+          </Badge>
+          <div className="flex items-center gap-2">
+            <time
+              dateTime={shown.createdAt}
+              className="text-xs text-muted-foreground tabular-nums"
+            >
+              {formatTimestamp(shown.createdAt)}
+            </time>
+            <Button
+              type="button"
+              variant={shown.markedForExport ? "secondary" : "outline"}
+              size="sm"
+              aria-pressed={shown.markedForExport}
+              disabled={pending}
+              onClick={toggleExportMark}
+            >
+              {shown.markedForExport ? (
+                <BookmarkCheck data-icon="inline-start" aria-hidden="true" />
+              ) : (
+                <Bookmark data-icon="inline-start" aria-hidden="true" />
+              )}
+              {shown.markedForExport ? "В експорті" : "До експорту"}
+            </Button>
+            {confirmDelete ? (
+              <Button
+                type="button"
+                variant="destructive"
+                size="sm"
+                autoFocus
+                disabled={pending}
+                onClick={deleteEntry}
+                onBlur={() => setConfirmDelete(false)}
+                onKeyDown={(event) => {
+                  if (event.key === "Escape") {
+                    event.preventDefault();
+                    setConfirmDelete(false);
+                  }
+                }}
+              >
+                <Trash2 data-icon="inline-start" aria-hidden="true" />
+                Видалити?
+              </Button>
+            ) : (
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                aria-label="Видалити запис"
+                title="Видалити запис"
+                disabled={pending}
+                onClick={() => setConfirmDelete(true)}
+              >
+                <Trash2 aria-hidden="true" />
+              </Button>
+            )}
+          </div>
+        </div>
+        <p className="whitespace-pre-wrap text-sm leading-relaxed">{shown.translatedText}</p>
+        <p className="whitespace-pre-wrap text-sm leading-relaxed text-muted-foreground">
+          {shown.sourceText}
+        </p>
+      </div>
+    </li>
   );
 }
