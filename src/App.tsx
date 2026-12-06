@@ -1,5 +1,5 @@
 import { startTransition, useCallback, useEffect, useOptimistic, useRef, useState } from "react";
-import { Monitor, Moon, Sun, X } from "lucide-react";
+import { X } from "lucide-react";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import {
@@ -9,7 +9,7 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
-import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
 import type { AppSettings, FragmentPreview } from "@/bindings";
 import {
   defaultSettings,
@@ -25,7 +25,8 @@ import {
 } from "@/api/capture-api";
 import HistoryPanel from "@/views/HistoryPanel";
 import RecognizedText from "@/views/RecognizedText";
-import ShortcutControl from "@/views/ShortcutControl";
+import SettingsView from "@/views/SettingsView";
+import AppSidebar, { screenLabels, type Screen } from "@/views/AppSidebar";
 import { useTauriEvent } from "@/hooks/use-tauri-event";
 
 type Problem = {
@@ -43,6 +44,7 @@ function App({ compact }: { compact: boolean }) {
   const [captureProblem, setCaptureProblem] = useState<Problem | null>(null);
   const [settingsProblem, setSettingsProblem] = useState<Problem | null>(null);
   const [fragment, setFragment] = useState<FragmentPreview | null>(null);
+  const [screen, setScreen] = useState<Screen>("translate");
   // `confirmedSettings` is what Rust has saved; `settings` adds the in-flight edit on top and
   // falls back to the confirmed value by itself when a save fails.
   const [confirmedSettings, setConfirmedSettings] = useState<AppSettings>(defaultSettings);
@@ -83,11 +85,16 @@ function App({ compact }: { compact: boolean }) {
   );
 
   const latestFragmentRequest = useRef(0);
+  const shownFragmentId = useRef<number | null>(null);
   const refreshFragment = useCallback(() => {
     const request = ++latestFragmentRequest.current;
     void getFragment()
       .then((value) => {
-        if (request === latestFragmentRequest.current) setFragment(value);
+        if (request !== latestFragmentRequest.current) return;
+        setFragment(value);
+        // Main learns about new captures on focus, not via `fragment-ready`, so switch here.
+        if (!compact && value && value.id !== shownFragmentId.current) setScreen("translate");
+        shownFragmentId.current = value?.id ?? null;
       })
       .catch((reason) => {
         if (request === latestFragmentRequest.current) {
@@ -97,7 +104,7 @@ function App({ compact }: { compact: boolean }) {
           });
         }
       });
-  }, []);
+  }, [compact]);
 
   useTauriEvent(
     (callback) => onFragmentReady(compact ? "result" : "main", callback),
@@ -239,95 +246,69 @@ function App({ compact }: { compact: boolean }) {
     </figure>
   ) : null;
 
-  return (
-    <main className={compact
-      ? "flex min-h-svh w-full flex-col gap-3 px-3 pb-3"
-      : "mx-auto flex min-h-svh w-full max-w-[720px] flex-col gap-6 p-8"}
-    >
-      {compact ? (
+  const problemAlert = problem ? (
+    <Alert variant="destructive">
+      <AlertTitle>{problem.title}</AlertTitle>
+      <AlertDescription>{problem.message}</AlertDescription>
+    </Alert>
+  ) : null;
+
+  if (compact) {
+    return (
+      <main className="flex min-h-svh w-full flex-col gap-3 px-3 pb-3">
         <header className="sticky top-0 z-10 flex items-center justify-between gap-2 bg-background py-2">
           <h1 className="text-sm font-semibold">RustLens</h1>
           <Button type="button" variant="ghost" size="icon-sm" aria-label="Закрити" onClick={closeResult}>
             <X aria-hidden="true" />
           </Button>
         </header>
-      ) : (
-        <header className="flex flex-wrap items-start justify-between gap-4">
-          <div className="flex flex-col gap-1">
-            <h1 className="text-2xl font-semibold tracking-tight">RustLens</h1>
-            <p className="text-sm text-muted-foreground">
-              Локальний переклад тексту з екрана
-            </p>
+        {recognizedText ?? (!problem && (
+          <p role="status" className="text-sm text-muted-foreground">Завантажуємо фрагмент…</p>
+        ))}
+        {preview}
+        {problemAlert}
+      </main>
+    );
+  }
+
+  // Translate and History stay mounted and are only hidden: unmounting would drop edited text and translations,
+  // and <Activity> re-runs effects, which would reset the edited text to the cached OCR result.
+  return (
+    <SidebarProvider defaultOpen={false}>
+      <AppSidebar screen={screen} onScreenChange={setScreen} />
+      <SidebarInset>
+        <div className="mx-auto flex w-full max-w-[720px] flex-col gap-6 p-8">
+          <h1 className="sr-only">RustLens — {screenLabels[screen]}</h1>
+          {problemAlert}
+          <div hidden={screen !== "translate"}>
+            <Card>
+              <CardHeader>
+                <CardTitle>Останній фрагмент</CardTitle>
+                <CardDescription>
+                  {fragment
+                    ? "Виділена область екрана."
+                    : `Натисніть ${settings.shortcut} і обведіть фрагмент із текстом.`}
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="flex flex-col gap-4">
+                {preview ?? (
+                  <p className="text-sm text-muted-foreground">Esc — скасувати виділення.</p>
+                )}
+                {recognizedText}
+              </CardContent>
+            </Card>
           </div>
-          <ToggleGroup
-            aria-label="Тема інтерфейсу"
-            variant="outline"
-            size="sm"
-            value={[settings.theme]}
-            onValueChange={(values) => {
-              const next = values[0];
-              if (next === "system" || next === "light" || next === "dark") {
-                saveSettings({ ...settings, theme: next });
-              }
-            }}
-          >
-            <ToggleGroupItem value="system">
-              <Monitor data-icon="inline-start" aria-hidden="true" />
-              Система
-            </ToggleGroupItem>
-            <ToggleGroupItem value="light">
-              <Sun data-icon="inline-start" aria-hidden="true" />
-              Світла
-            </ToggleGroupItem>
-            <ToggleGroupItem value="dark">
-              <Moon data-icon="inline-start" aria-hidden="true" />
-              Темна
-            </ToggleGroupItem>
-          </ToggleGroup>
-        </header>
-      )}
-
-      {compact ? (
-        <>
-          {recognizedText ?? (!problem && (
-            <p role="status" className="text-sm text-muted-foreground">Завантажуємо фрагмент…</p>
-          ))}
-          {preview}
-        </>
-      ) : (
-        <>
-          <Card>
-            <CardHeader>
-              <CardTitle>Останній фрагмент</CardTitle>
-              <CardDescription>
-                {fragment
-                  ? "Виділена область екрана."
-                  : `Натисніть ${settings.shortcut} і обведіть фрагмент із текстом.`}
-              </CardDescription>
-            </CardHeader>
-            <CardContent className="flex flex-col gap-4">
-              {preview ?? (
-                <p className="text-sm text-muted-foreground">Esc — скасувати виділення.</p>
-              )}
-              <ShortcutControl
-                value={settings.shortcut}
-                defaultShortcut={defaultSettings.shortcut}
-                onChange={(shortcut) => saveSettings({ ...settings, shortcut })}
-              />
-              {recognizedText}
-            </CardContent>
-          </Card>
-          <HistoryPanel />
-        </>
-      )}
-
-      {problem && (
-        <Alert variant="destructive">
-          <AlertTitle>{problem.title}</AlertTitle>
-          <AlertDescription>{problem.message}</AlertDescription>
-        </Alert>
-      )}
-    </main>
+          <div hidden={screen !== "history"}>
+            <HistoryPanel />
+          </div>
+          {/* Settings unmounts on leave: its state lives in Rust, and unmounting ends shortcut
+              recording, which otherwise keeps the global hotkey paused. */}
+          {screen === "settings" ? (
+            <SettingsView settings={settings} onChange={saveSettings} />
+          ) : null}
+        </div>
+      </SidebarInset>
+    </SidebarProvider>
   );
 }
 

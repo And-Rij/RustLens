@@ -148,12 +148,9 @@ export default function ShortcutControl({
   return (
     <div className="flex flex-col gap-2">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="text-sm text-muted-foreground">Гаряча клавіша</span>
-          <kbd className="border border-border bg-muted px-2 py-1 text-xs font-semibold tracking-wider text-foreground">
-            {recording ? "Натисніть комбінацію…" : value}
-          </kbd>
-        </div>
+        <kbd className="border border-border bg-muted px-2 py-1 text-xs font-semibold tracking-wider text-foreground">
+          {recording ? "Натисніть комбінацію…" : value}
+        </kbd>
         <div className="flex items-center gap-2">
           <Button
             type="button"
@@ -183,7 +180,7 @@ export default function ShortcutControl({
         </div>
       </div>
       {hint || recording ? (
-        <p role="status" className="text-xs text-muted-foreground">
+        <p role="status" className="max-w-xs text-xs text-muted-foreground">
           {hint ??
             "Якщо нічого не відбувається — комбінацію зайнято іншою програмою. Esc — скасувати."}
         </p>

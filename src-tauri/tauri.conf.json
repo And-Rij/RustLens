@@ -14,6 +14,7 @@
       {
         "title": "Rustlens",
         "width": 800,
+        "minWidth": 768,
         "height": 600
       }
     ],
