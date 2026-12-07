@@ -102,8 +102,15 @@ impl TranslationEngine {
         let prompt = languages.prompt(text)?;
         // TranslateGemma's GGUF chat template wraps every message in its own translation
         // instruction built from these codes; without them it asks for English → English.
-        let builtin = Device::of(self.kind).is_some();
-        let content = if builtin { text } else { prompt.as_str() };
+        // Llama App renders the same template; other servers use their own or ignore the codes.
+        let gemma_template = Device::of(self.kind).is_some()
+            || (self.kind == EngineKind::LlamaApp
+                && model.to_ascii_lowercase().contains("translategemma"));
+        let content = if gemma_template {
+            text
+        } else {
+            prompt.as_str()
+        };
         let mut body = Map::new();
         body.insert("model".into(), model.into());
         body.insert(
@@ -117,7 +124,7 @@ impl TranslationEngine {
             body.insert("temperature".into(), 0.into());
             body.insert("max_tokens".into(), 1024.into());
             let mut kwargs = json!({ "enable_thinking": false });
-            if builtin {
+            if gemma_template {
                 kwargs["source_lang_code"] = languages.source.code().into();
                 kwargs["target_lang_code"] = languages.target.code().into();
             }
@@ -602,6 +609,20 @@ mod tests {
         assert_eq!(builtin["messages"][0]["content"], "Press E.");
         assert_eq!(builtin["chat_template_kwargs"]["source_lang_code"], "en");
         assert_eq!(builtin["chat_template_kwargs"]["target_lang_code"], "uk");
+
+        let llama_app = engine(EngineKind::LlamaApp, "")
+            .request_body(
+                "Menterium/TranslateGemma-4b-it-GGUF:Q4_K_M",
+                "Press E.",
+                languages,
+            )
+            .unwrap();
+        assert_eq!(llama_app["messages"][0]["content"], "Press E.");
+        assert_eq!(llama_app["chat_template_kwargs"]["source_lang_code"], "en");
+        let other_model = engine(EngineKind::LlamaApp, "")
+            .request_body("gemma-3-4b", "Press E.", languages)
+            .unwrap();
+        assert_ne!(other_model["messages"][0]["content"], "Press E.");
 
         let cloud = engine(
             EngineKind::OpenAi,
