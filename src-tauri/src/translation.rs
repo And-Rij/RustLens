@@ -93,12 +93,22 @@ impl TranslationEngine {
         }
     }
 
-    fn request_body(&self, model: &str, prompt: &str) -> Result<Value, String> {
+    fn request_body(
+        &self,
+        model: &str,
+        text: &str,
+        languages: TranslationLanguages,
+    ) -> Result<Value, String> {
+        let prompt = languages.prompt(text)?;
+        // TranslateGemma's GGUF chat template wraps every message in its own translation
+        // instruction built from these codes; without them it asks for English → English.
+        let builtin = Device::of(self.kind).is_some();
+        let content = if builtin { text } else { prompt.as_str() };
         let mut body = Map::new();
         body.insert("model".into(), model.into());
         body.insert(
             "messages".into(),
-            json!([{ "role": "user", "content": prompt }]),
+            json!([{ "role": "user", "content": content }]),
         );
         body.insert("stream".into(), false.into());
         // Cloud APIs reject unknown fields and some models reject these values, so cloud
@@ -106,10 +116,12 @@ impl TranslationEngine {
         if self.kind.key_account().is_none() {
             body.insert("temperature".into(), 0.into());
             body.insert("max_tokens".into(), 1024.into());
-            body.insert(
-                "chat_template_kwargs".into(),
-                json!({ "enable_thinking": false }),
-            );
+            let mut kwargs = json!({ "enable_thinking": false });
+            if builtin {
+                kwargs["source_lang_code"] = languages.source.code().into();
+                kwargs["target_lang_code"] = languages.target.code().into();
+            }
+            body.insert("chat_template_kwargs".into(), kwargs);
         }
         body.extend(self.extra_params()?);
         Ok(Value::Object(body))
@@ -527,11 +539,10 @@ impl TranslationClient {
         if text.is_empty() || model.trim().is_empty() {
             return Err("Виберіть модель і введіть текст для перекладу.".into());
         }
-        let prompt = languages.prompt(text)?;
         let request = self
             .0
             .post(format!("{base}/chat/completions"))
-            .json(&engine.request_body(model, &prompt)?);
+            .json(&engine.request_body(model, text, languages)?);
         send_json::<Completion>(engine, request, true)
             .await?
             .into_translation()
@@ -572,17 +583,31 @@ mod tests {
             extra_params: extra.into(),
             ..TranslationEngine::default()
         };
+        let languages = TranslationLanguages::default();
         let local = engine(EngineKind::Ollama, "")
-            .request_body("m", "p")
+            .request_body("m", "p", languages)
             .unwrap();
         assert_eq!(local["max_tokens"], 1024);
         assert!(local.get("chat_template_kwargs").is_some());
+        assert!(
+            local["messages"][0]["content"]
+                .as_str()
+                .unwrap()
+                .starts_with("You are a professional")
+        );
+
+        let builtin = engine(EngineKind::BuiltinGpu, "")
+            .request_body("m", "Press E.", languages)
+            .unwrap();
+        assert_eq!(builtin["messages"][0]["content"], "Press E.");
+        assert_eq!(builtin["chat_template_kwargs"]["source_lang_code"], "en");
+        assert_eq!(builtin["chat_template_kwargs"]["target_lang_code"], "uk");
 
         let cloud = engine(
             EngineKind::OpenAi,
             r#"{"reasoning_effort": "none", "stream": true}"#,
         )
-        .request_body("gpt", "p")
+        .request_body("gpt", "p", languages)
         .unwrap();
         assert!(cloud.get("max_tokens").is_none());
         assert!(cloud.get("chat_template_kwargs").is_none());

@@ -38,6 +38,8 @@ struct Running {
     child: Child,
     device: Device,
     base: String,
+    // Set after the health check and warm-up: until then requests get `503 Loading model`.
+    ready: bool,
 }
 
 #[derive(Default)]
@@ -72,7 +74,7 @@ impl BuiltinServer {
         let mut running = self.running.lock().ok()?;
         let current = running.as_mut()?;
         let alive = matches!(current.child.try_wait(), Ok(None));
-        (alive && current.device == device).then(|| current.base.clone())
+        (alive && current.ready && current.device == device).then(|| current.base.clone())
     }
 
     /// Returns the API base of a ready server for `device`, starting or restarting it if needed.
@@ -139,6 +141,7 @@ impl BuiltinServer {
                 child,
                 device,
                 base: base.clone(),
+                ready: false,
             });
         }
 
@@ -151,6 +154,11 @@ impl BuiltinServer {
             });
         }
         warm_up(&base).await;
+        if let Ok(mut running) = self.running.lock()
+            && let Some(current) = running.as_mut()
+        {
+            current.ready = true;
+        }
         Ok(base)
     }
 
