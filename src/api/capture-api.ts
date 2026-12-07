@@ -7,6 +7,7 @@ import {
   type FramePreview,
   type HistoryEntry,
   type HistoryPage,
+  type TranslationEngine,
   type TranslationLanguages,
   type TranslationModel,
   type TranslationResult,
@@ -18,6 +19,7 @@ export const defaultSettings: AppSettings = {
   languages: { source: "en", target: "uk" },
   theme: "system",
   shortcut: "Ctrl+Shift+L",
+  engine: { kind: "llamaApp", customUrl: "" },
 };
 
 type CommandResult<T> = { status: "ok"; data: T } | { status: "error"; error: string };
@@ -104,16 +106,17 @@ export function recognizeFragment(id: number): Promise<string> {
   return unwrap(commands.recognizeFragment(id));
 }
 
-export function listTranslationModels(): Promise<TranslationModel[]> {
-  return unwrap(commands.listTranslationModels());
+export function listTranslationModels(engine: TranslationEngine): Promise<TranslationModel[]> {
+  return unwrap(commands.listTranslationModels(engine));
 }
 
 export function translateText(
+  engine: TranslationEngine,
   model: string,
   text: string,
   languages: TranslationLanguages,
 ): Promise<TranslationResult> {
-  return unwrap(commands.translateText(model, text, languages));
+  return unwrap(commands.translateText(engine, model, text, languages));
 }
 
 export function listHistory(

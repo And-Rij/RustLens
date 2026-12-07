@@ -1,4 +1,4 @@
-import { History, ScanText, Settings, type LucideIcon } from "lucide-react";
+import { Cpu, History, ScanText, Settings, type LucideIcon } from "lucide-react";
 import {
   Sidebar,
   SidebarContent,
@@ -11,11 +11,12 @@ import {
   SidebarTrigger,
 } from "@/components/ui/sidebar";
 
-export type Screen = "translate" | "history" | "settings";
+export type Screen = "translate" | "history" | "models" | "settings";
 
 export const screenLabels: Record<Screen, string> = {
   translate: "Переклад",
   history: "Історія",
+  models: "Моделі",
   settings: "Налаштування",
 };
 
@@ -24,6 +25,7 @@ type NavItem = { screen: Screen; icon: LucideIcon };
 const mainItems: NavItem[] = [
   { screen: "translate", icon: ScanText },
   { screen: "history", icon: History },
+  { screen: "models", icon: Cpu },
 ];
 
 const footerItems: NavItem[] = [{ screen: "settings", icon: Settings }];

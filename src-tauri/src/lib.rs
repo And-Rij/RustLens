@@ -121,7 +121,7 @@ pub fn run() {
                 shortcut::register_initial(app.handle(), &initial_settings.shortcut);
             initial_settings.shortcut = active_shortcut.clone();
             app.manage(settings::SettingsState::new(initial_settings));
-            app.manage(translation::LlamaClient::new()?);
+            app.manage(translation::TranslationClient::new()?);
             builder.mount_events(app);
             tray::setup(app.handle(), &active_shortcut)?;
 

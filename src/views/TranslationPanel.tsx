@@ -7,7 +7,12 @@ import {
   setHistoryExportMark,
   translateText,
 } from "@/api/capture-api";
-import type { HistoryEntry, TranslationLanguages, TranslationModel } from "@/bindings";
+import type {
+  HistoryEntry,
+  TranslationEngine,
+  TranslationLanguages,
+  TranslationModel,
+} from "@/bindings";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
@@ -19,6 +24,7 @@ type Models =
   | { status: "error"; message: string };
 
 type TranslationRequest = {
+  engine: TranslationEngine;
   source: string;
   model: string;
   languages: TranslationLanguages;
@@ -45,7 +51,12 @@ type ExportMark = {
 // Errors become state instead of being thrown: a rejected action would need an Error Boundary.
 async function runTranslation(_previous: Translation, request: TranslationRequest): Promise<Translation> {
   try {
-    const result = await translateText(request.model, request.source, request.languages);
+    const result = await translateText(
+      request.engine,
+      request.model,
+      request.source,
+      request.languages,
+    );
     return {
       status: "ready",
       request,
@@ -60,6 +71,8 @@ async function runTranslation(_previous: Translation, request: TranslationReques
 
 function sameRequest(a: TranslationRequest, b: TranslationRequest): boolean {
   return (
+    a.engine.kind === b.engine.kind &&
+    a.engine.customUrl === b.engine.customUrl &&
     a.source === b.source &&
     a.model === b.model &&
     a.languages.source === b.languages.source &&
@@ -68,6 +81,7 @@ function sameRequest(a: TranslationRequest, b: TranslationRequest): boolean {
 }
 
 export type TranslationSettings = {
+  engine: TranslationEngine;
   model: string;
   languages: TranslationLanguages;
 };
@@ -102,9 +116,11 @@ export default function TranslationPanel({
   const [exportMark, setExportMark] = useState<ExportMark | null>(null);
   const autoTranslated = useRef(false);
 
+  const { kind, customUrl } = settings.engine;
   useEffect(() => {
     let current = true;
-    void listTranslationModels()
+    setModels({ status: "loading" });
+    void listTranslationModels({ kind, customUrl })
       .then((items) => {
         if (current) setModels({ status: "ready", items });
       })
@@ -114,7 +130,7 @@ export default function TranslationPanel({
     return () => {
       current = false;
     };
-  }, [revision]);
+  }, [kind, customUrl, revision]);
 
   const availableModels = models.status === "ready" ? models.items : [];
   const loadedModels = availableModels.filter(({ loaded }) => loaded);
@@ -128,7 +144,8 @@ export default function TranslationPanel({
   const sameLanguage = languages.source === languages.target;
   const source = text.trim();
   const canTranslate = source !== "" && model !== "" && !sameLanguage;
-  const request: TranslationRequest = { source, model, languages };
+  const { engine } = settings;
+  const request: TranslationRequest = { engine, source, model, languages };
   // A result or error is shown only for the text, model and languages it was produced for.
   const current =
     translation.status !== "idle" && sameRequest(translation.request, request) ? translation : null;
@@ -170,9 +187,9 @@ export default function TranslationPanel({
   useEffect(() => {
     if (compact && settingsReady && !edited && modelLoaded && canTranslate && !autoTranslated.current) {
       autoTranslated.current = true;
-      startTransition(() => translate({ source, model, languages }));
+      startTransition(() => translate({ engine, source, model, languages }));
     }
-  }, [canTranslate, compact, edited, modelLoaded, settingsReady, source, model, languages, translate]);
+  }, [canTranslate, compact, edited, modelLoaded, settingsReady, engine, source, model, languages, translate]);
 
   const feedback = (
     <>
@@ -280,7 +297,7 @@ export default function TranslationPanel({
           }}
         >
           <NativeSelectOption value="" disabled>
-            {models.status === "loading" ? "Перевіряємо Llama App…" : "Виберіть модель"}
+            {models.status === "loading" ? "Перевіряємо сервер перекладу…" : "Виберіть модель"}
           </NativeSelectOption>
           {availableModels.map(({ id }) => (
             <NativeSelectOption key={id} value={id}>
@@ -295,7 +312,7 @@ export default function TranslationPanel({
         </p>
       ) : models.status === "ready" && availableModels.length === 0 ? (
         <p role="status" className="text-sm text-muted-foreground">
-          Завантажте модель у Llama App та оновіть список.
+          Сервер не повідомив жодної моделі. Завантажте модель і оновіть список.
         </p>
       ) : null}
       <div className="flex flex-wrap gap-2">

@@ -8,7 +8,59 @@ use tauri::{Emitter, Manager, State, WebviewWindow};
 
 use crate::{capture::MAIN_LABEL, history, result_window};
 
-const LLAMA_API: &str = "http://127.0.0.1:9931/v1";
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub enum EngineKind {
+    #[default]
+    LlamaApp,
+    Ollama,
+    LmStudio,
+    Custom,
+}
+
+/// A local OpenAI-compatible server. `custom_url` is kept while a preset is selected,
+/// so switching back to the custom server does not lose the address.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct TranslationEngine {
+    pub kind: EngineKind,
+    pub custom_url: String,
+}
+
+const CUSTOM_URL_HINT: &str =
+    "Вкажіть адресу OpenAI-сумісного сервера, наприклад http://127.0.0.1:8080/v1.";
+
+impl TranslationEngine {
+    fn name(&self) -> &'static str {
+        match self.kind {
+            EngineKind::LlamaApp => "Llama App",
+            EngineKind::Ollama => "Ollama",
+            EngineKind::LmStudio => "LM Studio",
+            EngineKind::Custom => "сервером перекладу",
+        }
+    }
+
+    fn api_base(&self) -> Result<String, String> {
+        let preset = match self.kind {
+            EngineKind::LlamaApp => "http://127.0.0.1:9931/v1",
+            EngineKind::Ollama => "http://127.0.0.1:11434/v1",
+            EngineKind::LmStudio => "http://127.0.0.1:1234/v1",
+            EngineKind::Custom => {
+                let url = reqwest::Url::parse(self.custom_url.trim())
+                    .map_err(|_| CUSTOM_URL_HINT.to_string())?;
+                if !matches!(url.scheme(), "http" | "https")
+                    || url.host().is_none()
+                    || url.query().is_some()
+                    || url.fragment().is_some()
+                {
+                    return Err(CUSTOM_URL_HINT.into());
+                }
+                return Ok(url.as_str().trim_end_matches('/').to_owned());
+            }
+        };
+        Ok(preset.into())
+    }
+}
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, specta::Type)]
 #[serde(rename_all = "lowercase")]
@@ -65,9 +117,9 @@ impl TranslationLanguages {
     }
 }
 
-pub(crate) struct LlamaClient(Client);
+pub(crate) struct TranslationClient(Client);
 
-impl LlamaClient {
+impl TranslationClient {
     pub(crate) fn new() -> Result<Self, reqwest::Error> {
         Client::builder()
             .no_proxy()
@@ -123,7 +175,7 @@ impl Completion {
             .choices
             .into_iter()
             .next()
-            .ok_or("Llama App не повернула переклад.")?;
+            .ok_or("Сервер перекладу не повернув переклад.")?;
         if choice.finish_reason.as_deref() == Some("length") {
             return Err("Модель не завершила переклад. Спробуйте коротший фрагмент.".into());
         }
@@ -132,18 +184,20 @@ impl Completion {
             .content
             .map(|text| text.trim().to_owned())
             .filter(|text| !text.is_empty())
-            .ok_or_else(|| "Llama App повернула порожній переклад.".into())
+            .ok_or_else(|| "Сервер перекладу повернув порожній переклад.".into())
     }
 }
 
-fn request_error(error: reqwest::Error) -> String {
-    log::error!("Llama App request failed: {error}");
+fn request_error(engine: &TranslationEngine, error: reqwest::Error) -> String {
+    let name = engine.name();
+    log::error!("Translation request to {name} failed: {error}");
     if error.is_connect() {
-        "Не вдалося з’єднатися з Llama App. Перевірте, чи вона запущена.".into()
+        format!("Не вдалося з’єднатися з {name}. Перевірте, чи сервер запущено.")
     } else if error.is_timeout() {
-        "Llama App не відповіла вчасно. Зачекайте, поки модель завантажиться, і повторіть.".into()
+        "Сервер перекладу не відповів вчасно. Зачекайте, поки модель завантажиться, і повторіть."
+            .into()
     } else {
-        "Llama App не змогла виконати запит. Перевірте стан моделі.".into()
+        "Сервер перекладу не зміг виконати запит. Перевірте адресу й стан моделі.".into()
     }
 }
 
@@ -151,23 +205,25 @@ fn request_error(error: reqwest::Error) -> String {
 #[specta::specta]
 pub(crate) async fn list_translation_models(
     window: WebviewWindow,
-    llama: State<'_, LlamaClient>,
+    client: State<'_, TranslationClient>,
+    engine: TranslationEngine,
 ) -> Result<Vec<TranslationModel>, String> {
     if !matches!(window.label(), MAIN_LABEL | result_window::LABEL) {
         return Err("Вибір моделі недоступний у цьому вікні.".into());
     }
-    let response = llama
+    let error = |error| request_error(&engine, error);
+    let response = client
         .0
-        .get(format!("{LLAMA_API}/models"))
+        .get(format!("{}/models", engine.api_base()?))
         .timeout(Duration::from_secs(5))
         .send()
         .await
-        .map_err(request_error)?
+        .map_err(error)?
         .error_for_status()
-        .map_err(request_error)?
+        .map_err(error)?
         .json::<Models>()
         .await
-        .map_err(request_error)?;
+        .map_err(error)?;
     Ok(response
         .data
         .into_iter()
@@ -179,7 +235,8 @@ pub(crate) async fn list_translation_models(
         })
         .map(|model| TranslationModel {
             id: model.id,
-            loaded: model.status.is_some_and(|status| status.value == "loaded"),
+            // Servers without a status (Ollama, LM Studio) load models on demand.
+            loaded: model.status.is_none_or(|status| status.value == "loaded"),
         })
         .collect())
 }
@@ -196,7 +253,8 @@ pub(crate) struct TranslationResult {
 #[specta::specta]
 pub(crate) async fn translate_text(
     window: WebviewWindow,
-    llama: State<'_, LlamaClient>,
+    client: State<'_, TranslationClient>,
+    engine: TranslationEngine,
     model: String,
     text: String,
     languages: TranslationLanguages,
@@ -205,7 +263,9 @@ pub(crate) async fn translate_text(
         return Err("Переклад недоступний у цьому вікні.".into());
     }
     let source = text.trim().to_owned();
-    let translated = llama.translate(&model, &source, languages).await?;
+    let translated = client
+        .translate(&engine, &model, &source, languages)
+        .await?;
     let (history_id, history_error) = match history::record_translation(
         window.app_handle().clone(),
         source,
@@ -231,9 +291,10 @@ pub(crate) async fn translate_text(
     })
 }
 
-impl LlamaClient {
+impl TranslationClient {
     async fn translate(
         &self,
+        engine: &TranslationEngine,
         model: &str,
         text: &str,
         languages: TranslationLanguages,
@@ -244,8 +305,9 @@ impl LlamaClient {
         }
         let prompt = languages.prompt(text)?;
 
+        let error = |error| request_error(engine, error);
         self.0
-            .post(format!("{LLAMA_API}/chat/completions"))
+            .post(format!("{}/chat/completions", engine.api_base()?))
             .json(&json!({
                 "model": model,
                 "messages": [{ "role": "user", "content": prompt }],
@@ -256,12 +318,12 @@ impl LlamaClient {
             }))
             .send()
             .await
-            .map_err(request_error)?
+            .map_err(error)?
             .error_for_status()
-            .map_err(request_error)?
+            .map_err(error)?
             .json::<Completion>()
             .await
-            .map_err(request_error)?
+            .map_err(error)?
             .into_translation()
     }
 }
@@ -294,6 +356,32 @@ mod tests {
     }
 
     #[test]
+    fn engines_resolve_presets_and_validate_custom_urls() {
+        let engine = |kind, url: &str| TranslationEngine {
+            kind,
+            custom_url: url.into(),
+        };
+        assert_eq!(
+            engine(EngineKind::Ollama, "ignored").api_base().unwrap(),
+            "http://127.0.0.1:11434/v1"
+        );
+        assert_eq!(
+            engine(EngineKind::Custom, " http://192.168.1.5:8080/v1/ ")
+                .api_base()
+                .unwrap(),
+            "http://192.168.1.5:8080/v1"
+        );
+        for bad in [
+            "",
+            "127.0.0.1:8080",
+            "ftp://host/v1",
+            "http://host/v1?key=1",
+        ] {
+            assert!(engine(EngineKind::Custom, bad).api_base().is_err(), "{bad}");
+        }
+    }
+
+    #[test]
     #[ignore = "requires Llama App and a downloaded model"]
     fn local_model_translates_enabled_language_pairs() {
         use LanguageCode::{De, En, Pl, Uk};
@@ -316,10 +404,14 @@ mod tests {
         ];
 
         tauri::async_runtime::block_on(async {
-            let client = LlamaClient::new().unwrap();
+            let client = TranslationClient::new().unwrap();
+            let engine = TranslationEngine::default();
             for (source, target, text, expected) in cases {
                 let languages = TranslationLanguages { source, target };
-                let translation = client.translate(&model, text, languages).await.unwrap();
+                let translation = client
+                    .translate(&engine, &model, text, languages)
+                    .await
+                    .unwrap();
                 assert!(
                     translation.to_lowercase().contains(expected),
                     "{} → {}: {translation}",
@@ -333,7 +425,10 @@ mod tests {
                 source: En,
                 target: Uk,
             };
-            let translation = client.translate(&model, dialogue, languages).await.unwrap();
+            let translation = client
+                .translate(&engine, &model, dialogue, languages)
+                .await
+                .unwrap();
             assert!(translation.contains("електр"), "{translation}");
             assert!(
                 !translation.contains("професійний перекладач"),

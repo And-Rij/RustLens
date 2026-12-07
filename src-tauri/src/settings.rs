@@ -9,7 +9,10 @@ use tauri::{
 };
 use tauri_plugin_store::StoreExt;
 
-use crate::{capture, overlay, result_window, shortcut, translation::TranslationLanguages};
+use crate::{
+    capture, overlay, result_window, shortcut,
+    translation::{TranslationEngine, TranslationLanguages},
+};
 
 const STORE_FILE: &str = "settings.json";
 const SETTINGS_KEY: &str = "settings";
@@ -43,6 +46,7 @@ pub struct AppSettings {
     pub languages: TranslationLanguages,
     pub theme: ThemeMode,
     pub shortcut: String,
+    pub engine: TranslationEngine,
 }
 
 impl Default for AppSettings {
@@ -52,6 +56,7 @@ impl Default for AppSettings {
             languages: TranslationLanguages::default(),
             theme: ThemeMode::System,
             shortcut: shortcut::DEFAULT_SHORTCUT.to_string(),
+            engine: TranslationEngine::default(),
         }
     }
 }
@@ -89,6 +94,7 @@ impl SettingsState {
 fn normalize(mut settings: AppSettings) -> AppSettings {
     settings.model = settings.model.trim().to_string();
     settings.shortcut = settings.shortcut.trim().to_string();
+    settings.engine.custom_url = settings.engine.custom_url.trim().to_string();
     if settings.shortcut.is_empty() {
         settings.shortcut = shortcut::DEFAULT_SHORTCUT.to_string();
     }
@@ -226,6 +232,7 @@ mod tests {
         assert_eq!(parsed.languages, TranslationLanguages::default());
         assert_eq!(parsed.theme, ThemeMode::Dark);
         assert_eq!(parsed.shortcut, shortcut::DEFAULT_SHORTCUT);
+        assert_eq!(parsed.engine, TranslationEngine::default());
     }
 
     #[test]
@@ -238,6 +245,7 @@ mod tests {
             },
             theme: ThemeMode::Light,
             shortcut: "  ".into(),
+            engine: TranslationEngine::default(),
         });
 
         assert_eq!(normalized.model, "translategemma-4b");

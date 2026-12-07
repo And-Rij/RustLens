@@ -16,8 +16,8 @@ export const commands = {
 } | null, string>(__TAURI_INVOKE("get_fragment")),
 	hideResultWindow: () => typedError<null, string>(__TAURI_INVOKE("hide_result_window")),
 	recognizeFragment: (id: number) => typedError<string, string>(__TAURI_INVOKE("recognize_fragment", { id })),
-	listTranslationModels: () => typedError<TranslationModel[], string>(__TAURI_INVOKE("list_translation_models")),
-	translateText: (model: string, text: string, languages: TranslationLanguages) => typedError<TranslationResult, string>(__TAURI_INVOKE("translate_text", { model, text, languages })),
+	listTranslationModels: (engine: TranslationEngine) => typedError<TranslationModel[], string>(__TAURI_INVOKE("list_translation_models", { engine })),
+	translateText: (engine: TranslationEngine, model: string, text: string, languages: TranslationLanguages) => typedError<TranslationResult, string>(__TAURI_INVOKE("translate_text", { engine, model, text, languages })),
 	listHistory: (query: string | null, exportOnly: boolean | null, limit: number | null) => typedError<HistoryPage, string>(__TAURI_INVOKE("list_history", { query, exportOnly, limit })),
 	setHistoryExportMark: (id: number, marked: boolean) => typedError<HistoryEntry, string>(__TAURI_INVOKE("set_history_export_mark", { id, marked })),
 	deleteHistoryEntry: (id: number) => typedError<null, string>(__TAURI_INVOKE("delete_history_entry", { id })),
@@ -34,7 +34,10 @@ export type AppSettings = {
 	languages: TranslationLanguages,
 	theme: ThemeMode,
 	shortcut: string,
+	engine: TranslationEngine,
 };
+
+export type EngineKind = "llamaApp" | "ollama" | "lmStudio" | "custom";
 
 export type ExportResult = {
 	count: number,
@@ -73,6 +76,15 @@ export type HistoryPage = {
 export type LanguageCode = "en" | "pl" | "de" | "uk";
 
 export type ThemeMode = "system" | "light" | "dark";
+
+/**
+ *  A local OpenAI-compatible server. `custom_url` is kept while a preset is selected,
+ *  so switching back to the custom server does not lose the address.
+ */
+export type TranslationEngine = {
+	kind: EngineKind,
+	customUrl: string,
+};
 
 export type TranslationLanguages = {
 	source: LanguageCode,

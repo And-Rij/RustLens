@@ -25,6 +25,7 @@ import {
 } from "@/api/capture-api";
 import HistoryPanel from "@/views/HistoryPanel";
 import RecognizedText from "@/views/RecognizedText";
+import ModelsView from "@/views/ModelsView";
 import SettingsView from "@/views/SettingsView";
 import AppSidebar, { screenLabels, type Screen } from "@/views/AppSidebar";
 import { useTauriEvent } from "@/hooks/use-tauri-event";
@@ -222,7 +223,11 @@ function App({ compact }: { compact: boolean }) {
       id={fragment.id}
       compact={compact}
       settingsReady={settingsReady}
-      translationSettings={{ model: settings.model, languages: settings.languages }}
+      translationSettings={{
+        engine: settings.engine,
+        model: settings.model,
+        languages: settings.languages,
+      }}
       onTranslationSettingsChange={(next) =>
         saveSettings({ ...settings, model: next.model, languages: next.languages })
       }
@@ -301,8 +306,14 @@ function App({ compact }: { compact: boolean }) {
           <div hidden={screen !== "history"}>
             <HistoryPanel />
           </div>
-          {/* Settings unmounts on leave: its state lives in Rust, and unmounting ends shortcut
-              recording, which otherwise keeps the global hotkey paused. */}
+          {/* Models and Settings unmount on leave: their state lives in Rust, and unmounting
+              ends shortcut recording, which otherwise keeps the global hotkey paused. */}
+          {screen === "models" ? (
+            <ModelsView
+              engine={settings.engine}
+              onChange={(engine) => saveSettings({ ...settings, engine })}
+            />
+          ) : null}
           {screen === "settings" ? (
             <SettingsView settings={settings} onChange={saveSettings} />
           ) : null}
