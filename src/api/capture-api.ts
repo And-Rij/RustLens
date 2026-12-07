@@ -2,6 +2,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import {
   commands,
   type AppSettings,
+  type BuiltinStatus,
   type EngineKind,
   type ExportResult,
   type FragmentPreview,
@@ -80,6 +81,32 @@ export function hasApiKey(kind: EngineKind): Promise<boolean> {
 /** An empty key deletes the stored one. */
 export function setApiKey(kind: EngineKind, key: string): Promise<null> {
   return unwrap(commands.setApiKey(kind, key));
+}
+
+export function onBuiltinProgress(cb: (status: BuiltinStatus) => void): Promise<UnlistenFn> {
+  return listen<BuiltinStatus>("builtin-model-progress", (event) => cb(event.payload), {
+    target: "main",
+  });
+}
+
+export function getBuiltinStatus(): Promise<BuiltinStatus> {
+  return commands.getBuiltinStatus();
+}
+
+export function downloadBuiltinModel(): Promise<BuiltinStatus> {
+  return unwrap(commands.downloadBuiltinModel());
+}
+
+export function cancelBuiltinDownload(): Promise<null> {
+  return unwrap(commands.cancelBuiltinDownload());
+}
+
+export function deleteBuiltinModel(): Promise<BuiltinStatus> {
+  return unwrap(commands.deleteBuiltinModel());
+}
+
+export function openGemmaTerms(): Promise<null> {
+  return unwrap(commands.openGemmaTerms());
 }
 
 export function getShortcutError(): Promise<string | null> {

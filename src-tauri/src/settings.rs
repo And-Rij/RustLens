@@ -10,6 +10,7 @@ use tauri::{
 use tauri_plugin_store::StoreExt;
 
 use crate::{
+    builtin_server::{self, BuiltinServer, Device},
     capture, overlay, result_window, shortcut,
     translation::{TranslationEngine, TranslationLanguages},
 };
@@ -201,6 +202,12 @@ pub async fn update_settings(
 
     state.replace(normalized.clone())?;
     apply_theme(&app, normalized.theme);
+    // Free the built-in model's memory as soon as another engine is chosen; warm it when it is chosen.
+    if Device::of(normalized.engine.kind).is_some() {
+        builtin_server::prewarm(&app, normalized.engine.kind);
+    } else {
+        app.state::<BuiltinServer>().stop().await;
+    }
 
     let _ = app.emit_to(capture::MAIN_LABEL, SETTINGS_UPDATED_EVENT, &normalized);
     let _ = app.emit_to(result_window::LABEL, SETTINGS_UPDATED_EVENT, &normalized);

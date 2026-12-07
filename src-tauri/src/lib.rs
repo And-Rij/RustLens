@@ -1,3 +1,5 @@
+mod builtin_model;
+mod builtin_server;
 mod capture;
 mod export;
 mod geometry;
@@ -34,6 +36,11 @@ fn specta_builder() -> Builder<tauri::Wry> {
         translation::translate_text,
         translation::has_api_key,
         translation::set_api_key,
+        builtin_model::get_builtin_status,
+        builtin_model::download_builtin_model,
+        builtin_model::cancel_builtin_download,
+        builtin_model::delete_builtin_model,
+        builtin_model::open_gemma_terms,
         history::list_history,
         history::set_history_export_mark,
         history::delete_history_entry,
@@ -104,6 +111,8 @@ pub fn run() {
         .manage(history::HistoryState::default())
         .manage(export::ExportState::default())
         .manage(shortcut::ShortcutManagerState::default())
+        .manage(builtin_model::BuiltinDownloadState::default())
+        .manage(builtin_server::BuiltinServer::default())
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, _shortcut, event| {
@@ -122,6 +131,7 @@ pub fn run() {
             let active_shortcut =
                 shortcut::register_initial(app.handle(), &initial_settings.shortcut);
             initial_settings.shortcut = active_shortcut.clone();
+            builtin_server::prewarm(app.handle(), initial_settings.engine.kind);
             app.manage(settings::SettingsState::new(initial_settings));
             app.manage(translation::TranslationClient::new()?);
             builder.mount_events(app);
@@ -129,6 +139,12 @@ pub fn run() {
 
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|app, event| {
+            // Without this the model server would outlive the app and keep ~3 GB of memory.
+            if let tauri::RunEvent::Exit = event {
+                app.state::<builtin_server::BuiltinServer>().kill();
+            }
+        });
 }

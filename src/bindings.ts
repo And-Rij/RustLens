@@ -24,6 +24,12 @@ export const commands = {
 	 *  The key never travels back to the webview.
 	 */
 	setApiKey: (kind: EngineKind, key: string) => typedError<null, string>(__TAURI_INVOKE("set_api_key", { kind, key })),
+	getBuiltinStatus: () => __TAURI_INVOKE<BuiltinStatus>("get_builtin_status"),
+	/**  Starts or resumes the download in the background; progress arrives as `builtin-model-progress`. */
+	downloadBuiltinModel: () => typedError<BuiltinStatus, string>(__TAURI_INVOKE("download_builtin_model")),
+	cancelBuiltinDownload: () => typedError<null, string>(__TAURI_INVOKE("cancel_builtin_download")),
+	deleteBuiltinModel: () => typedError<BuiltinStatus, string>(__TAURI_INVOKE("delete_builtin_model")),
+	openGemmaTerms: () => typedError<null, string>(__TAURI_INVOKE("open_gemma_terms")),
 	listHistory: (query: string | null, exportOnly: boolean | null, limit: number | null) => typedError<HistoryPage, string>(__TAURI_INVOKE("list_history", { query, exportOnly, limit })),
 	setHistoryExportMark: (id: number, marked: boolean) => typedError<HistoryEntry, string>(__TAURI_INVOKE("set_history_export_mark", { id, marked })),
 	deleteHistoryEntry: (id: number) => typedError<null, string>(__TAURI_INVOKE("delete_history_entry", { id })),
@@ -43,7 +49,17 @@ export type AppSettings = {
 	engine: TranslationEngine,
 };
 
-export type EngineKind = "llamaApp" | "ollama" | "lmStudio" | "custom" | "openAi" | "gemini" | "openRouter" | "deepSeek";
+export type BuiltinState = "unsupported" | "missing" | "downloading" | "verifying" | "ready";
+
+/**  Sizes are in decimal megabytes: specta refuses `u64` and turns `f64` into `number | null`. */
+export type BuiltinStatus = {
+	state: BuiltinState,
+	downloadedMb: number,
+	totalMb: number,
+	error: string | null,
+};
+
+export type EngineKind = "llamaApp" | "ollama" | "lmStudio" | "custom" | "openAi" | "gemini" | "openRouter" | "deepSeek" | "builtinGpu" | "builtinCpu";
 
 export type ExportResult = {
 	count: number,

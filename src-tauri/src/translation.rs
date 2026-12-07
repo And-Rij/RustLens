@@ -4,9 +4,13 @@ use tauri_plugin_log::log;
 use reqwest::{Client, RequestBuilder, StatusCode, redirect::Policy};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value, json};
-use tauri::{Emitter, Manager, State, WebviewWindow, async_runtime::spawn_blocking};
+use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow, async_runtime::spawn_blocking};
 
-use crate::{capture::MAIN_LABEL, history, result_window};
+use crate::{
+    builtin_server::{BuiltinServer, Device},
+    capture::MAIN_LABEL,
+    history, result_window,
+};
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, specta::Type)]
 #[serde(rename_all = "camelCase")]
@@ -20,6 +24,8 @@ pub enum EngineKind {
     Gemini,
     OpenRouter,
     DeepSeek,
+    BuiltinGpu,
+    BuiltinCpu,
 }
 
 impl EngineKind {
@@ -30,7 +36,12 @@ impl EngineKind {
             Self::Gemini => Some("gemini"),
             Self::OpenRouter => Some("openrouter"),
             Self::DeepSeek => Some("deepseek"),
-            Self::LlamaApp | Self::Ollama | Self::LmStudio | Self::Custom => None,
+            Self::LlamaApp
+            | Self::Ollama
+            | Self::LmStudio
+            | Self::Custom
+            | Self::BuiltinGpu
+            | Self::BuiltinCpu => None,
         }
     }
 }
@@ -60,6 +71,15 @@ impl TranslationEngine {
             EngineKind::Gemini => "Gemini",
             EngineKind::OpenRouter => "OpenRouter",
             EngineKind::DeepSeek => "DeepSeek",
+            EngineKind::BuiltinGpu | EngineKind::BuiltinCpu => "вбудованою моделлю",
+        }
+    }
+
+    /// The built-in engine has no fixed address: its server is started (and warmed up) on demand.
+    async fn base_url(&self, app: &AppHandle) -> Result<String, String> {
+        match Device::of(self.kind) {
+            Some(device) => app.state::<BuiltinServer>().ensure(app, device).await,
+            None => self.api_base(),
         }
     }
 
@@ -104,6 +124,9 @@ impl TranslationEngine {
             EngineKind::Gemini => "https://generativelanguage.googleapis.com/v1beta/openai",
             EngineKind::OpenRouter => "https://openrouter.ai/api/v1",
             EngineKind::DeepSeek => "https://api.deepseek.com",
+            EngineKind::BuiltinGpu | EngineKind::BuiltinCpu => {
+                return Err("Вбудована модель ще не запущена.".into());
+            }
             EngineKind::Custom => {
                 let url = reqwest::Url::parse(self.custom_url.trim())
                     .map_err(|_| CUSTOM_URL_HINT.to_string())?;
@@ -250,7 +273,9 @@ impl Completion {
 fn request_error(engine: &TranslationEngine, error: reqwest::Error) -> String {
     let name = engine.name();
     log::error!("Translation request to {name} failed: {error}");
-    if error.is_connect() && engine.kind.key_account().is_some() {
+    if error.is_connect() && Device::of(engine.kind).is_some() {
+        "Вбудована модель не відповідає. Перевірте її на екрані «Моделі».".into()
+    } else if error.is_connect() && engine.kind.key_account().is_some() {
         format!("Не вдалося з’єднатися з {name}. Перевірте підключення до інтернету.")
     } else if error.is_connect() {
         format!("Не вдалося з’єднатися з {name}. Перевірте, чи сервер запущено.")
@@ -415,7 +440,10 @@ pub(crate) async fn list_translation_models(
     }
     let request = client
         .0
-        .get(format!("{}/models", engine.api_base()?))
+        .get(format!(
+            "{}/models",
+            engine.base_url(window.app_handle()).await?
+        ))
         .timeout(Duration::from_secs(10));
     let response: Models = send_json(&engine, request, false).await?;
     Ok(response
@@ -457,8 +485,9 @@ pub(crate) async fn translate_text(
         return Err("Переклад недоступний у цьому вікні.".into());
     }
     let source = text.trim().to_owned();
+    let base = engine.base_url(window.app_handle()).await?;
     let translated = client
-        .translate(&engine, &model, &source, languages)
+        .translate(&engine, &base, &model, &source, languages)
         .await?;
     let (history_id, history_error) = match history::record_translation(
         window.app_handle().clone(),
@@ -489,6 +518,7 @@ impl TranslationClient {
     async fn translate(
         &self,
         engine: &TranslationEngine,
+        base: &str,
         model: &str,
         text: &str,
         languages: TranslationLanguages,
@@ -500,7 +530,7 @@ impl TranslationClient {
         let prompt = languages.prompt(text)?;
         let request = self
             .0
-            .post(format!("{}/chat/completions", engine.api_base()?))
+            .post(format!("{base}/chat/completions"))
             .json(&engine.request_body(model, &prompt)?);
         send_json::<Completion>(engine, request, true)
             .await?
@@ -619,10 +649,11 @@ mod tests {
         tauri::async_runtime::block_on(async {
             let client = TranslationClient::new().unwrap();
             let engine = TranslationEngine::default();
+            let base = engine.api_base().unwrap();
             for (source, target, text, expected) in cases {
                 let languages = TranslationLanguages { source, target };
                 let translation = client
-                    .translate(&engine, &model, text, languages)
+                    .translate(&engine, &base, &model, text, languages)
                     .await
                     .unwrap();
                 assert!(
@@ -639,7 +670,7 @@ mod tests {
                 target: Uk,
             };
             let translation = client
-                .translate(&engine, &model, dialogue, languages)
+                .translate(&engine, &base, &model, dialogue, languages)
                 .await
                 .unwrap();
             assert!(translation.contains("електр"), "{translation}");
