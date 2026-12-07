@@ -25,6 +25,7 @@ import {
 } from "@/components/ui/item";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { Textarea } from "@/components/ui/textarea";
+import ModelPicker from "@/views/ModelPicker";
 
 type EngineOption = { kind: EngineKind; name: string; description: string };
 
@@ -64,10 +65,14 @@ function modelSummary(models: TranslationModel[]) {
 
 export default function ModelsView({
   engine,
+  model,
   onChange,
+  onModelChange,
 }: {
   engine: TranslationEngine;
+  model: string;
   onChange: (engine: TranslationEngine) => void;
+  onModelChange: (model: string) => void;
 }) {
   const [check, setCheck] = useState<Check>({ status: "loading" });
   const [revision, setRevision] = useState(0);
@@ -164,6 +169,9 @@ export default function ModelsView({
           </Button>
         </ItemActions>
       </Item>
+      {check.status === "ready" && check.models.length > 0 ? (
+        <ModelField models={check.models} model={model} onChange={onModelChange} />
+      ) : null}
       {check.status === "error" ? (
         <Alert variant="destructive">
           <AlertTitle>Немає з’єднання</AlertTitle>
@@ -177,6 +185,38 @@ export default function ModelsView({
         onSave={(params) => onChange({ ...engine, extraParams: params })}
       />
     </div>
+  );
+}
+
+function ModelField({
+  models,
+  model,
+  onChange,
+}: {
+  models: TranslationModel[];
+  model: string;
+  onChange: (model: string) => void;
+}) {
+  // A model saved for another engine is not offered here, so it reads as "not chosen".
+  const selected = models.some(({ id }) => id === model) ? model : "";
+
+  return (
+    <Field>
+      <FieldLabel htmlFor="engine-model">Модель перекладу</FieldLabel>
+      <ModelPicker
+        id="engine-model"
+        models={models.map(({ id }) => id)}
+        value={selected}
+        disabled={false}
+        placeholder="Виберіть модель"
+        onChange={onChange}
+      />
+      <FieldDescription>
+        {selected
+          ? "Виділений текст перекладатиметься цією моделлю одразу у вікні результату."
+          : "Виберіть модель, щоб виділений текст перекладався одразу у вікні результату."}
+      </FieldDescription>
+    </Field>
   );
 }
 

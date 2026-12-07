@@ -311,7 +311,9 @@ function App({ compact }: { compact: boolean }) {
           {screen === "models" ? (
             <ModelsView
               engine={settings.engine}
+              model={settings.model}
               onChange={(engine) => saveSettings({ ...settings, engine })}
+              onModelChange={(model) => saveSettings({ ...settings, model })}
             />
           ) : null}
           {screen === "settings" ? (
