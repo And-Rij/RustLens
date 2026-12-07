@@ -37,10 +37,6 @@ async function unwrap<T>(result: Promise<CommandResult<T>>): Promise<T> {
   return value.data;
 }
 
-export function onCaptureRequested(cb: () => void): Promise<UnlistenFn> {
-  return listen("capture-requested", cb);
-}
-
 export function onCaptureError(cb: (message: string) => void): Promise<UnlistenFn> {
   return listen<string>("capture-error", (event) => cb(event.payload));
 }
@@ -115,10 +111,6 @@ export function getShortcutError(): Promise<string | null> {
 
 export function setShortcutPaused(paused: boolean): Promise<null> {
   return unwrap(commands.setShortcutPaused(paused));
-}
-
-export function startCapture(): Promise<null> {
-  return unwrap(commands.startCapture());
 }
 
 export function getCaptureFrame(): Promise<FramePreview> {

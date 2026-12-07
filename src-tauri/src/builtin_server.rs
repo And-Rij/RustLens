@@ -6,7 +6,10 @@ use std::{
     fs::File,
     net::TcpListener,
     process::{Child, Command, Stdio},
-    sync::Mutex,
+    sync::{
+        Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, Instant},
 };
 use tauri_plugin_log::log;
@@ -42,11 +45,15 @@ struct Running {
     ready: bool,
 }
 
+const STOPPED: &str = "Вбудовану модель зупинено.";
+
 #[derive(Default)]
 pub struct BuiltinServer {
     running: Mutex<Option<Running>>,
     // Serializes starts so two windows asking at once do not spawn two servers.
     starting: tauri::async_runtime::Mutex<()>,
+    // Bumped by `stop`: a start that began earlier gives up instead of bringing the server back.
+    generation: AtomicU64,
 }
 
 impl BuiltinServer {
@@ -57,17 +64,38 @@ impl BuiltinServer {
             .and_then(|mut running| running.take())
     }
 
-    /// Kills the server; also called from the exit handler, so it must not need the async runtime.
-    pub(crate) fn kill(&self) {
+    fn kill(&self) {
         if let Some(mut running) = self.take() {
             let _ = running.child.kill();
             let _ = running.child.wait();
         }
     }
 
-    pub(crate) async fn stop(&self) {
-        let _starting = self.starting.lock().await;
+    fn generation(&self) -> u64 {
+        self.generation.load(Ordering::SeqCst)
+    }
+
+    /// Kills the server at once, even mid-start; also called from the exit handler,
+    /// so it must not wait on the async runtime.
+    pub(crate) fn stop(&self) {
+        self.generation.fetch_add(1, Ordering::SeqCst);
         self.kill();
+    }
+
+    /// Fails when a `stop` came after `generation` or the server process has exited.
+    fn check(&self, generation: u64) -> Result<(), String> {
+        if self.generation() != generation {
+            return Err(STOPPED.into());
+        }
+        let exited = self
+            .running
+            .lock()
+            .ok()
+            .and_then(|mut running| running.as_mut()?.child.try_wait().ok()?);
+        match exited {
+            Some(status) => Err(format!("exited with {status}")),
+            None => Ok(()),
+        }
     }
 
     fn alive_base(&self, device: Device) -> Option<String> {
@@ -79,10 +107,22 @@ impl BuiltinServer {
 
     /// Returns the API base of a ready server for `device`, starting or restarting it if needed.
     pub(crate) async fn ensure(&self, app: &AppHandle, device: Device) -> Result<String, String> {
+        self.ensure_since(app, device, self.generation()).await
+    }
+
+    async fn ensure_since(
+        &self,
+        app: &AppHandle,
+        device: Device,
+        generation: u64,
+    ) -> Result<String, String> {
         if let Some(base) = self.alive_base(device) {
             return Ok(base);
         }
         let _starting = self.starting.lock().await;
+        if self.generation() != generation {
+            return Err(STOPPED.into());
+        }
         if let Some(base) = self.alive_base(device) {
             return Ok(base);
         }
@@ -145,15 +185,25 @@ impl BuiltinServer {
             });
         }
 
-        if let Err(error) = self.wait_ready(port).await {
+        // A GPU that runs out of memory often fails only on the first real request, so the
+        // warm-up counts as part of the start.
+        let started = async {
+            self.wait_ready(port, generation).await?;
+            warm_up(&base).await?;
+            self.check(generation)
+        }
+        .await;
+        if let Err(error) = started {
             self.kill();
+            if self.generation() != generation {
+                return Err(STOPPED.into());
+            }
             log::error!("llama-server did not become ready on {device:?}: {error}");
             return Err(match device {
                 Device::Gpu => "Не вдалося запустити модель на відеокарті. Спробуйте режим CPU на екрані «Моделі».".into(),
                 Device::Cpu => "Не вдалося запустити вбудовану модель. Подробиці — у llama-server.log у папці журналів.".into(),
             });
         }
-        warm_up(&base).await;
         if let Ok(mut running) = self.running.lock()
             && let Some(current) = running.as_mut()
         {
@@ -162,7 +212,7 @@ impl BuiltinServer {
         Ok(base)
     }
 
-    async fn wait_ready(&self, port: u16) -> Result<(), String> {
+    async fn wait_ready(&self, port: u16, generation: u64) -> Result<(), String> {
         let client = reqwest::Client::builder()
             .no_proxy()
             .timeout(Duration::from_secs(2))
@@ -171,14 +221,7 @@ impl BuiltinServer {
         let health = format!("http://127.0.0.1:{port}/health");
         let started = Instant::now();
         while started.elapsed() < Duration::from_secs(120) {
-            let exited = self
-                .running
-                .lock()
-                .ok()
-                .and_then(|mut running| running.as_mut()?.child.try_wait().ok()?);
-            if let Some(status) = exited {
-                return Err(format!("exited with {status}"));
-            }
+            self.check(generation)?;
             if let Ok(response) = client.get(&health).send().await
                 && response.status().is_success()
             {
@@ -236,26 +279,28 @@ fn exit_with_app(child: &Child) {
 fn exit_with_app(_child: &Child) {}
 
 /// One tiny completion so GPU shaders are compiled before the first real translation.
-async fn warm_up(base: &str) {
-    let Ok(client) = reqwest::Client::builder()
+async fn warm_up(base: &str) -> Result<(), String> {
+    let client = reqwest::Client::builder()
         .no_proxy()
         .timeout(Duration::from_secs(60))
         .build()
-    else {
-        return;
-    };
+        .map_err(|error| error.to_string())?;
     let body = json!({
         "model": MODEL_ALIAS,
         "messages": [{ "role": "user", "content": "Hi" }],
         "max_tokens": 1,
     });
-    if let Err(error) = client
+    let response = client
         .post(format!("{base}/chat/completions"))
         .json(&body)
         .send()
         .await
-    {
-        log::warn!("llama-server warm-up failed: {error}");
+        .map_err(|error| format!("warm-up failed: {error}"))?;
+    let status = response.status();
+    if status.is_success() {
+        Ok(())
+    } else {
+        Err(format!("warm-up returned {status}"))
     }
 }
 
@@ -267,10 +312,14 @@ pub(crate) fn prewarm(app: &AppHandle, kind: EngineKind) {
     if builtin_model::installed(app).is_none() {
         return;
     }
+    // Taken now, not in the task: a `stop` saved right after must cancel this start.
+    let generation = app.state::<BuiltinServer>().generation();
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        if let Err(error) = app.state::<BuiltinServer>().ensure(&app, device).await {
-            log::warn!("Built-in model prewarm failed: {error}");
+        let server = app.state::<BuiltinServer>();
+        match server.ensure_since(&app, device, generation).await {
+            Err(error) if error != STOPPED => log::warn!("Built-in model prewarm failed: {error}"),
+            _ => {}
         }
     });
 }

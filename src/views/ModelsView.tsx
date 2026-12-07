@@ -395,7 +395,8 @@ function BuiltinModelCard({ onStateChange }: { onStateChange: (state: BuiltinSta
             variant="link"
             size="xs"
             className="h-auto p-0 align-baseline"
-            onClick={() => run(async () => (await openGemmaTerms(), null))}
+            // Not through `run`: opening the terms must not hide a download error.
+            onClick={() => void openGemmaTerms().catch((reason) => setError(errorMessage(reason)))}
           >
             Умови Gemma
           </Button>

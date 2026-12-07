@@ -25,7 +25,6 @@ fn specta_builder() -> Builder<tauri::Wry> {
     Builder::new().commands(collect_commands![
         shortcut::get_shortcut_status,
         shortcut::set_shortcut_paused,
-        capture::start_capture,
         capture::get_capture_frame,
         capture::show_overlay,
         capture::submit_selection,
@@ -86,6 +85,14 @@ pub fn run() {
         )
         .invoke_handler(builder.invoke_handler())
         .on_window_event(|window, event| {
+            // Alt+F4 in the overlay must end the capture like Esc, or the next capture is refused.
+            // Our own code closes the overlay with `destroy`, which sends no close request.
+            if window.label() == overlay::LABEL {
+                if let tauri::WindowEvent::CloseRequested { .. } = event {
+                    let _ = capture::cancel_capture(window.app_handle().clone());
+                }
+                return;
+            }
             if window.label() != capture::MAIN_LABEL {
                 return;
             }
@@ -144,7 +151,7 @@ pub fn run() {
         .run(|app, event| {
             // Without this the model server would outlive the app and keep ~3 GB of memory.
             if let tauri::RunEvent::Exit = event {
-                app.state::<builtin_server::BuiltinServer>().kill();
+                app.state::<builtin_server::BuiltinServer>().stop();
             }
         });
 }

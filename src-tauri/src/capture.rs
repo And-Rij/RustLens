@@ -76,17 +76,17 @@ pub struct CaptureState {
     frame: Mutex<Option<Frame>>,
     fragment: Mutex<Option<Fragment>>,
     session: Mutex<CaptureSession>,
-    main_was_visible: AtomicBool,
+    main_was_hidden: AtomicBool,
     result_was_visible: AtomicBool,
 }
 
 impl CaptureState {
-    fn set_main_was_visible(&self, visible: bool) {
-        self.main_was_visible.store(visible, Ordering::SeqCst);
+    fn set_main_was_hidden(&self, hidden: bool) {
+        self.main_was_hidden.store(hidden, Ordering::SeqCst);
     }
 
-    fn main_was_visible(&self) -> bool {
-        self.main_was_visible.load(Ordering::SeqCst)
+    fn main_was_hidden(&self) -> bool {
+        self.main_was_hidden.load(Ordering::SeqCst)
     }
 
     fn try_begin(&self) -> Option<u64> {
@@ -97,7 +97,7 @@ impl CaptureState {
 
         session.id = session.id.wrapping_add(1);
         session.phase = CapturePhase::Active;
-        self.set_main_was_visible(false);
+        self.set_main_was_hidden(false);
         self.result_was_visible.store(false, Ordering::SeqCst);
         Some(session.id)
     }
@@ -250,12 +250,6 @@ fn preview_of(width: u32, height: u32, rgba: &[u8]) -> Result<FramePreview, Stri
     })
 }
 
-#[tauri::command]
-#[specta::specta]
-pub async fn start_capture(app: tauri::AppHandle) -> Result<(), String> {
-    begin_capture(&app).await
-}
-
 // Async + spawn_blocking: sync commands run on the main thread, and PNG-encoding a full
 // monitor frame there would freeze every window.
 #[tauri::command]
@@ -316,7 +310,7 @@ pub async fn submit_selection(
 
     let main = app.get_webview_window(MAIN_LABEL);
     if let Some(main) = &main
-        && state.main_was_visible()
+        && state.main_was_hidden()
         && main.is_visible().is_ok_and(|visible| !visible)
     {
         // Keep the main window available from the taskbar while reading over the game.
@@ -388,13 +382,13 @@ async fn capture_into_state(app: &AppHandle, state: &CaptureState) -> Result<(),
     let visible = main.is_visible().map_err(capture_failed)?
         && !main.is_minimized().map_err(capture_failed)?;
 
-    state.set_main_was_visible(visible);
-
     // Hiding is only needed when our window can actually appear in this monitor's frame.
     let needs_hide = visible && window_rect(&main)?.intersects(monitor);
 
     if needs_hide {
         main.hide().map_err(capture_failed)?;
+        // Only a window we hid comes back: refocusing one left on another monitor takes focus from the game.
+        state.set_main_was_hidden(true);
     }
 
     let mut result_overlaps_monitor = false;
@@ -459,11 +453,11 @@ fn discard_capture(app: &AppHandle, state: &CaptureState) {
     state.end();
 }
 
-/// Brings the main window back only if the user could see it before the capture.
+/// Brings the main window back only if the capture hid it.
 fn restore_main(app: &AppHandle) {
     let state = app.state::<CaptureState>();
 
-    if !state.main_was_visible() {
+    if !state.main_was_hidden() {
         return;
     }
 

@@ -103,6 +103,24 @@ fn normalize(mut settings: AppSettings) -> AppSettings {
     settings
 }
 
+/// Recursive, so a nested object saved by an older version (e.g. `engine` before `extraParams`)
+/// keeps its fields and gets defaults for the new ones instead of failing the whole parse.
+fn merge(
+    defaults: &mut serde_json::Map<String, serde_json::Value>,
+    saved: serde_json::Map<String, serde_json::Value>,
+) {
+    for (key, value) in saved {
+        match (defaults.get_mut(&key), value) {
+            (Some(serde_json::Value::Object(default)), serde_json::Value::Object(saved)) => {
+                merge(default, saved);
+            }
+            (_, value) => {
+                defaults.insert(key, value);
+            }
+        }
+    }
+}
+
 fn parse_settings(value: Option<serde_json::Value>) -> AppSettings {
     let Some(serde_json::Value::Object(saved)) = value else {
         if value.is_some() {
@@ -114,7 +132,7 @@ fn parse_settings(value: Option<serde_json::Value>) -> AppSettings {
     else {
         return AppSettings::default();
     };
-    merged.extend(saved);
+    merge(&mut merged, saved);
 
     match serde_json::from_value::<AppSettings>(serde_json::Value::Object(merged)) {
         Ok(parsed) => normalize(parsed),
@@ -183,7 +201,7 @@ pub async fn update_settings(
     })?;
 
     let app_for_store = app.clone();
-    spawn_blocking(move || -> Result<(), String> {
+    let saved = spawn_blocking(move || -> Result<(), String> {
         let store = app_for_store.store(STORE_FILE).map_err(|error| {
             log::error!("Failed to open settings store: {error}");
             "Не вдалося зберегти налаштування.".to_string()
@@ -198,7 +216,15 @@ pub async fn update_settings(
     .map_err(|error| {
         log::error!("Failed to join settings store task: {error}");
         "Не вдалося зберегти налаштування.".to_string()
-    })??;
+    })
+    .and_then(|result| result);
+    if let Err(error) = saved {
+        // The OS already has the new shortcut; keep it in step with the file that still has the old one.
+        if normalized.shortcut != previous.shortcut {
+            let _ = shortcut::rebind(&app, &previous.shortcut);
+        }
+        return Err(error);
+    }
 
     state.replace(normalized.clone())?;
     apply_theme(&app, normalized.theme);
@@ -206,7 +232,7 @@ pub async fn update_settings(
     if Device::of(normalized.engine.kind).is_some() {
         builtin_server::prewarm(&app, normalized.engine.kind);
     } else {
-        app.state::<BuiltinServer>().stop().await;
+        app.state::<BuiltinServer>().stop();
     }
 
     let _ = app.emit_to(capture::MAIN_LABEL, SETTINGS_UPDATED_EVENT, &normalized);
@@ -242,6 +268,24 @@ mod tests {
         assert_eq!(parsed.theme, ThemeMode::Dark);
         assert_eq!(parsed.shortcut, shortcut::DEFAULT_SHORTCUT);
         assert_eq!(parsed.engine, TranslationEngine::default());
+    }
+
+    #[test]
+    fn parse_settings_keeps_settings_saved_before_a_new_engine_field() {
+        let parsed = parse_settings(Some(json!({
+            "model": "translategemma",
+            "languages": { "source": "pl", "target": "de" },
+            "theme": "dark",
+            "shortcut": "F9",
+            "engine": { "kind": "custom", "customUrl": "http://127.0.0.1:8080/v1" },
+        })));
+        assert_eq!(parsed.model, "translategemma");
+        assert_eq!(parsed.languages.source, LanguageCode::Pl);
+        assert_eq!(parsed.theme, ThemeMode::Dark);
+        assert_eq!(parsed.shortcut, "F9");
+        assert_eq!(parsed.engine.kind, crate::translation::EngineKind::Custom);
+        assert_eq!(parsed.engine.custom_url, "http://127.0.0.1:8080/v1");
+        assert_eq!(parsed.engine.extra_params, "");
     }
 
     #[test]

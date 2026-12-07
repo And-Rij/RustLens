@@ -18,7 +18,7 @@ pub(crate) fn create(
     height: u32,
 ) -> Result<(), String> {
     if let Some(stale) = app.get_webview_window(LABEL) {
-        let _ = stale.close();
+        let _ = stale.destroy();
     }
 
     let overlay = WebviewWindowBuilder::new(
@@ -58,7 +58,7 @@ pub(crate) fn show(app: &AppHandle) -> Result<(), String> {
 
 pub(crate) fn close(app: &AppHandle) {
     if let Some(overlay) = app.get_webview_window(LABEL) {
-        let _ = overlay.close();
+        let _ = overlay.destroy();
     }
 }
 

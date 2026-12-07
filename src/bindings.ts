@@ -6,7 +6,6 @@ import { invoke as __TAURI_INVOKE } from "@tauri-apps/api/core";
 export const commands = {
 	getShortcutStatus: () => typedError<string | null, string>(__TAURI_INVOKE("get_shortcut_status")),
 	setShortcutPaused: (paused: boolean) => typedError<null, string>(__TAURI_INVOKE("set_shortcut_paused", { paused })),
-	startCapture: () => typedError<null, string>(__TAURI_INVOKE("start_capture")),
 	getCaptureFrame: () => typedError<FramePreview, string>(__TAURI_INVOKE("get_capture_frame")),
 	showOverlay: () => typedError<null, string>(__TAURI_INVOKE("show_overlay")),
 	submitSelection: (x: number | null, y: number | null, width: number | null, height: number | null) => typedError<null, string>(__TAURI_INVOKE("submit_selection", { x, y, width, height })),

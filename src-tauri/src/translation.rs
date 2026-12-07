@@ -151,6 +151,9 @@ impl TranslationEngine {
                     .map_err(|_| CUSTOM_URL_HINT.to_string())?;
                 if !matches!(url.scheme(), "http" | "https")
                     || url.host().is_none()
+                    // A password in the address would land in settings.json and in error logs.
+                    || !url.username().is_empty()
+                    || url.password().is_some()
                     || url.query().is_some()
                     || url.fragment().is_some()
                 {
@@ -377,10 +380,15 @@ async fn send_json<T: DeserializeOwned>(
     let response = request.send().await.map_err(error)?;
     let status = response.status();
     if !status.is_success() {
-        // Provider error bodies explain rejected params; they do not echo the user's text.
-        let body = response.text().await.unwrap_or_default();
-        let detail: String = body.chars().take(300).collect();
-        log::error!("{} returned {status}: {detail}", engine.name());
+        if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
+            // Auth errors may quote part of the key; the status says enough.
+            log::error!("{} returned {status}", engine.name());
+        } else {
+            // Provider error bodies explain rejected params; they do not echo the user's text.
+            let body = response.text().await.unwrap_or_default();
+            let detail: String = body.chars().take(300).collect();
+            log::error!("{} returned {status}: {detail}", engine.name());
+        }
         return Err(status_error(engine, status));
     }
     response.json::<T>().await.map_err(error)
@@ -665,6 +673,7 @@ mod tests {
             "127.0.0.1:8080",
             "ftp://host/v1",
             "http://host/v1?key=1",
+            "http://user:secret@host/v1",
         ] {
             assert!(engine(EngineKind::Custom, bad).api_base().is_err(), "{bad}");
         }

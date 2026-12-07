@@ -316,7 +316,8 @@ pub(crate) async fn delete_builtin_model(
         return Err("Спершу скасуйте завантаження.".into());
     }
     let app = window.app_handle().clone();
-    server.stop().await;
+    server.stop();
+    state.set_last_error(None);
     let root = root(&app)?;
     spawn_blocking(move || match fs::remove_dir_all(&root) {
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
@@ -438,6 +439,10 @@ async fn download(
     job: &Job,
     progress: &Progress<'_>,
 ) -> Result<(), String> {
+    // The chunk loop is not reached for a file that is already complete, so cancel is checked here too.
+    if job.cancel.load(Ordering::Relaxed) {
+        return Err("cancelled".into());
+    }
     let part = partial(dest);
     let mut have = file_len(&part);
     if have > asset.size {
