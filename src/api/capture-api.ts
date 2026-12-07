@@ -2,6 +2,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import {
   commands,
   type AppSettings,
+  type EngineKind,
   type ExportResult,
   type FragmentPreview,
   type FramePreview,
@@ -19,7 +20,7 @@ export const defaultSettings: AppSettings = {
   languages: { source: "en", target: "uk" },
   theme: "system",
   shortcut: "Ctrl+Shift+L",
-  engine: { kind: "llamaApp", customUrl: "" },
+  engine: { kind: "llamaApp", customUrl: "", extraParams: "" },
 };
 
 type CommandResult<T> = { status: "ok"; data: T } | { status: "error"; error: string };
@@ -63,6 +64,22 @@ export function onSettingsUpdated(
   cb: (settings: AppSettings) => void,
 ): Promise<UnlistenFn> {
   return listen<AppSettings>("settings-updated", (event) => cb(event.payload), { target });
+}
+
+export function onApiKeyUpdated(
+  target: "main" | "result",
+  cb: (kind: EngineKind) => void,
+): Promise<UnlistenFn> {
+  return listen<EngineKind>("api-key-updated", (event) => cb(event.payload), { target });
+}
+
+export function hasApiKey(kind: EngineKind): Promise<boolean> {
+  return unwrap(commands.hasApiKey(kind));
+}
+
+/** An empty key deletes the stored one. */
+export function setApiKey(kind: EngineKind, key: string): Promise<null> {
+  return unwrap(commands.setApiKey(kind, key));
 }
 
 export function getShortcutError(): Promise<string | null> {

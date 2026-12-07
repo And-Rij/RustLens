@@ -1,10 +1,10 @@
 use std::time::Duration;
 use tauri_plugin_log::log;
 
-use reqwest::{Client, redirect::Policy};
-use serde::{Deserialize, Serialize};
-use serde_json::json;
-use tauri::{Emitter, Manager, State, WebviewWindow};
+use reqwest::{Client, RequestBuilder, StatusCode, redirect::Policy};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::{Map, Value, json};
+use tauri::{Emitter, Manager, State, WebviewWindow, async_runtime::spawn_blocking};
 
 use crate::{capture::MAIN_LABEL, history, result_window};
 
@@ -16,15 +16,34 @@ pub enum EngineKind {
     Ollama,
     LmStudio,
     Custom,
+    OpenAi,
+    Gemini,
+    OpenRouter,
+    DeepSeek,
 }
 
-/// A local OpenAI-compatible server. `custom_url` is kept while a preset is selected,
+impl EngineKind {
+    /// Keyring account of a cloud provider; `None` for local servers, which take no key.
+    fn key_account(self) -> Option<&'static str> {
+        match self {
+            Self::OpenAi => Some("openai"),
+            Self::Gemini => Some("gemini"),
+            Self::OpenRouter => Some("openrouter"),
+            Self::DeepSeek => Some("deepseek"),
+            Self::LlamaApp | Self::Ollama | Self::LmStudio | Self::Custom => None,
+        }
+    }
+}
+
+/// An OpenAI-compatible server. `custom_url` is kept while a preset is selected,
 /// so switching back to the custom server does not lose the address.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct TranslationEngine {
     pub kind: EngineKind,
     pub custom_url: String,
+    /// JSON object merged into every chat request, e.g. `{"reasoning_effort": "none"}`.
+    pub extra_params: String,
 }
 
 const CUSTOM_URL_HINT: &str =
@@ -37,7 +56,43 @@ impl TranslationEngine {
             EngineKind::Ollama => "Ollama",
             EngineKind::LmStudio => "LM Studio",
             EngineKind::Custom => "сервером перекладу",
+            EngineKind::OpenAi => "OpenAI",
+            EngineKind::Gemini => "Gemini",
+            EngineKind::OpenRouter => "OpenRouter",
+            EngineKind::DeepSeek => "DeepSeek",
         }
+    }
+
+    pub(crate) fn extra_params(&self) -> Result<Map<String, Value>, String> {
+        if self.extra_params.trim().is_empty() {
+            return Ok(Map::new());
+        }
+        match serde_json::from_str(&self.extra_params) {
+            Ok(Value::Object(params)) => Ok(params),
+            _ => Err("Додаткові параметри мають бути JSON-об’єктом, наприклад {\"reasoning_effort\": \"none\"}.".into()),
+        }
+    }
+
+    fn request_body(&self, model: &str, prompt: &str) -> Result<Value, String> {
+        let mut body = Map::new();
+        body.insert("model".into(), model.into());
+        body.insert(
+            "messages".into(),
+            json!([{ "role": "user", "content": prompt }]),
+        );
+        body.insert("stream".into(), false.into());
+        // Cloud APIs reject unknown fields and some models reject these values, so cloud
+        // requests stay minimal; extra params cover provider-specific needs.
+        if self.kind.key_account().is_none() {
+            body.insert("temperature".into(), 0.into());
+            body.insert("max_tokens".into(), 1024.into());
+            body.insert(
+                "chat_template_kwargs".into(),
+                json!({ "enable_thinking": false }),
+            );
+        }
+        body.extend(self.extra_params()?);
+        Ok(Value::Object(body))
     }
 
     fn api_base(&self) -> Result<String, String> {
@@ -45,6 +100,10 @@ impl TranslationEngine {
             EngineKind::LlamaApp => "http://127.0.0.1:9931/v1",
             EngineKind::Ollama => "http://127.0.0.1:11434/v1",
             EngineKind::LmStudio => "http://127.0.0.1:1234/v1",
+            EngineKind::OpenAi => "https://api.openai.com/v1",
+            EngineKind::Gemini => "https://generativelanguage.googleapis.com/v1beta/openai",
+            EngineKind::OpenRouter => "https://openrouter.ai/api/v1",
+            EngineKind::DeepSeek => "https://api.deepseek.com",
             EngineKind::Custom => {
                 let url = reqwest::Url::parse(self.custom_url.trim())
                     .map_err(|_| CUSTOM_URL_HINT.to_string())?;
@@ -191,7 +250,9 @@ impl Completion {
 fn request_error(engine: &TranslationEngine, error: reqwest::Error) -> String {
     let name = engine.name();
     log::error!("Translation request to {name} failed: {error}");
-    if error.is_connect() {
+    if error.is_connect() && engine.kind.key_account().is_some() {
+        format!("Не вдалося з’єднатися з {name}. Перевірте підключення до інтернету.")
+    } else if error.is_connect() {
         format!("Не вдалося з’єднатися з {name}. Перевірте, чи сервер запущено.")
     } else if error.is_timeout() {
         "Сервер перекладу не відповів вчасно. Зачекайте, поки модель завантажиться, і повторіть."
@@ -199,6 +260,147 @@ fn request_error(engine: &TranslationEngine, error: reqwest::Error) -> String {
     } else {
         "Сервер перекладу не зміг виконати запит. Перевірте адресу й стан моделі.".into()
     }
+}
+
+fn status_error(engine: &TranslationEngine, status: StatusCode) -> String {
+    let name = engine.name();
+    match status {
+        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
+            format!("{name} не прийняв ключ API. Додайте або перевірте ключ на екрані «Моделі».")
+        }
+        StatusCode::TOO_MANY_REQUESTS => format!(
+            "{name}: перевищено ліміт запитів або закінчилися кошти на рахунку. Спробуйте пізніше."
+        ),
+        StatusCode::BAD_REQUEST | StatusCode::NOT_FOUND | StatusCode::UNPROCESSABLE_ENTITY => {
+            format!("{name} відхилив запит. Перевірте модель і додаткові параметри.")
+        }
+        _ => "Сервер перекладу не зміг виконати запит. Перевірте адресу й стан моделі.".into(),
+    }
+}
+
+const API_KEY_UPDATED_EVENT: &str = "api-key-updated";
+const KEYRING_SERVICE: &str = "com.andrij.rustlens";
+
+fn key_entry(account: &str) -> Result<keyring::Entry, String> {
+    keyring::Entry::new(KEYRING_SERVICE, account).map_err(|error| {
+        log::error!("Credential store is unavailable: {error}");
+        "Системне сховище ключів недоступне.".to_string()
+    })
+}
+
+fn read_api_key(account: &str) -> Result<Option<String>, String> {
+    match key_entry(account)?.get_password() {
+        Ok(key) => Ok(Some(key)),
+        Err(keyring::Error::NoEntry) => Ok(None),
+        Err(error) => {
+            log::error!("Could not read the API key: {error}");
+            Err("Не вдалося прочитати ключ API із системного сховища.".into())
+        }
+    }
+}
+
+async fn api_key(kind: EngineKind) -> Result<Option<String>, String> {
+    let Some(account) = kind.key_account() else {
+        return Ok(None);
+    };
+    spawn_blocking(move || read_api_key(account))
+        .await
+        .map_err(|error| {
+            log::error!("Credential store task failed: {error}");
+            "Не вдалося прочитати ключ API із системного сховища.".to_string()
+        })?
+}
+
+/// Sends with the engine's key (if any) and maps HTTP errors to user messages.
+/// With `key_required`, a cloud request without a stored key is not sent at all,
+/// so the user's text never leaves the computer unauthenticated.
+async fn send_json<T: DeserializeOwned>(
+    engine: &TranslationEngine,
+    request: RequestBuilder,
+    key_required: bool,
+) -> Result<T, String> {
+    let request = match api_key(engine.kind).await? {
+        Some(key) => request.bearer_auth(key),
+        None if key_required && engine.kind.key_account().is_some() => {
+            return Err(format!(
+                "Додайте ключ API {} на екрані «Моделі».",
+                engine.name()
+            ));
+        }
+        None => request,
+    };
+    let error = |error| request_error(engine, error);
+    let response = request.send().await.map_err(error)?;
+    let status = response.status();
+    if !status.is_success() {
+        // Provider error bodies explain rejected params; they do not echo the user's text.
+        let body = response.text().await.unwrap_or_default();
+        let detail: String = body.chars().take(300).collect();
+        log::error!("{} returned {status}: {detail}", engine.name());
+        return Err(status_error(engine, status));
+    }
+    response.json::<T>().await.map_err(error)
+}
+
+fn require_main(window: &WebviewWindow) -> Result<(), String> {
+    if window.label() == MAIN_LABEL {
+        Ok(())
+    } else {
+        Err("Ключі API змінюються лише в головному вікні.".into())
+    }
+}
+
+fn key_account(kind: EngineKind) -> Result<&'static str, String> {
+    kind.key_account()
+        .ok_or_else(|| "Цей рушій не використовує ключ API.".into())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn has_api_key(window: WebviewWindow, kind: EngineKind) -> Result<bool, String> {
+    require_main(&window)?;
+    key_account(kind)?;
+    Ok(api_key(kind).await?.is_some())
+}
+
+/// Stores the key in the OS credential store; an empty key deletes it.
+/// The key never travels back to the webview.
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn set_api_key(
+    window: WebviewWindow,
+    kind: EngineKind,
+    key: String,
+) -> Result<(), String> {
+    require_main(&window)?;
+    let account = key_account(kind)?;
+    let saved = spawn_blocking(move || {
+        let entry = key_entry(account)?;
+        let key = key.trim();
+        let result = if key.is_empty() {
+            match entry.delete_credential() {
+                Err(keyring::Error::NoEntry) => Ok(()),
+                other => other,
+            }
+        } else {
+            entry.set_password(key)
+        };
+        result.map_err(|error| {
+            log::error!("Could not update the API key: {error}");
+            "Не вдалося зберегти ключ API в системному сховищі.".to_string()
+        })
+    })
+    .await
+    .map_err(|error| {
+        log::error!("Credential store task failed: {error}");
+        "Не вдалося зберегти ключ API в системному сховищі.".to_string()
+    })?;
+    saved?;
+    // Model lists fetched with the old key are stale in both windows.
+    for label in [MAIN_LABEL, result_window::LABEL] {
+        let _ = window.emit_to(label, API_KEY_UPDATED_EVENT, kind);
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -211,19 +413,11 @@ pub(crate) async fn list_translation_models(
     if !matches!(window.label(), MAIN_LABEL | result_window::LABEL) {
         return Err("Вибір моделі недоступний у цьому вікні.".into());
     }
-    let error = |error| request_error(&engine, error);
-    let response = client
+    let request = client
         .0
         .get(format!("{}/models", engine.api_base()?))
-        .timeout(Duration::from_secs(5))
-        .send()
-        .await
-        .map_err(error)?
-        .error_for_status()
-        .map_err(error)?
-        .json::<Models>()
-        .await
-        .map_err(error)?;
+        .timeout(Duration::from_secs(10));
+    let response: Models = send_json(&engine, request, false).await?;
     Ok(response
         .data
         .into_iter()
@@ -304,26 +498,12 @@ impl TranslationClient {
             return Err("Виберіть модель і введіть текст для перекладу.".into());
         }
         let prompt = languages.prompt(text)?;
-
-        let error = |error| request_error(engine, error);
-        self.0
+        let request = self
+            .0
             .post(format!("{}/chat/completions", engine.api_base()?))
-            .json(&json!({
-                "model": model,
-                "messages": [{ "role": "user", "content": prompt }],
-                "stream": false,
-                "temperature": 0,
-                "max_tokens": 1024,
-                "chat_template_kwargs": { "enable_thinking": false },
-            }))
-            .send()
-            .await
-            .map_err(error)?
-            .error_for_status()
-            .map_err(error)?
-            .json::<Completion>()
-            .await
-            .map_err(error)?
+            .json(&engine.request_body(model, &prompt)?);
+        send_json::<Completion>(engine, request, true)
+            .await?
             .into_translation()
     }
 }
@@ -356,10 +536,43 @@ mod tests {
     }
 
     #[test]
+    fn request_body_keeps_cloud_requests_minimal_and_merges_extra_params() {
+        let engine = |kind, extra: &str| TranslationEngine {
+            kind,
+            extra_params: extra.into(),
+            ..TranslationEngine::default()
+        };
+        let local = engine(EngineKind::Ollama, "")
+            .request_body("m", "p")
+            .unwrap();
+        assert_eq!(local["max_tokens"], 1024);
+        assert!(local.get("chat_template_kwargs").is_some());
+
+        let cloud = engine(
+            EngineKind::OpenAi,
+            r#"{"reasoning_effort": "none", "stream": true}"#,
+        )
+        .request_body("gpt", "p")
+        .unwrap();
+        assert!(cloud.get("max_tokens").is_none());
+        assert!(cloud.get("chat_template_kwargs").is_none());
+        assert_eq!(cloud["reasoning_effort"], "none");
+        assert_eq!(cloud["stream"], true);
+
+        for bad in ["[1]", "{", "\"text\""] {
+            assert!(
+                engine(EngineKind::OpenAi, bad).extra_params().is_err(),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
     fn engines_resolve_presets_and_validate_custom_urls() {
         let engine = |kind, url: &str| TranslationEngine {
             kind,
             custom_url: url.into(),
+            ..TranslationEngine::default()
         };
         assert_eq!(
             engine(EngineKind::Ollama, "ignored").api_base().unwrap(),

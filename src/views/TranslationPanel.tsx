@@ -3,6 +3,7 @@ import { Bookmark, BookmarkCheck } from "lucide-react";
 import {
   errorMessage,
   listTranslationModels,
+  onApiKeyUpdated,
   onHistoryEntryUpdated,
   setHistoryExportMark,
   translateText,
@@ -15,6 +16,14 @@ import type {
 } from "@/bindings";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import {
+  Combobox,
+  ComboboxContent,
+  ComboboxEmpty,
+  ComboboxInput,
+  ComboboxItem,
+  ComboboxList,
+} from "@/components/ui/combobox";
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
 import { useTauriEvent } from "@/hooks/use-tauri-event";
 
@@ -73,6 +82,7 @@ function sameRequest(a: TranslationRequest, b: TranslationRequest): boolean {
   return (
     a.engine.kind === b.engine.kind &&
     a.engine.customUrl === b.engine.customUrl &&
+    a.engine.extraParams === b.engine.extraParams &&
     a.source === b.source &&
     a.model === b.model &&
     a.languages.source === b.languages.source &&
@@ -120,7 +130,7 @@ export default function TranslationPanel({
   useEffect(() => {
     let current = true;
     setModels({ status: "loading" });
-    void listTranslationModels({ kind, customUrl })
+    void listTranslationModels({ kind, customUrl, extraParams: "" })
       .then((items) => {
         if (current) setModels({ status: "ready", items });
       })
@@ -131,6 +141,14 @@ export default function TranslationPanel({
       current = false;
     };
   }, [kind, customUrl, revision]);
+
+  // A saved or removed key changes what the provider returns.
+  useTauriEvent(
+    (callback) => onApiKeyUpdated(compact ? "result" : "main", callback),
+    (updated) => {
+      if (updated === kind) setRevision((value) => value + 1);
+    },
+  );
 
   const availableModels = models.status === "ready" ? models.items : [];
   const loadedModels = availableModels.filter(({ loaded }) => loaded);
@@ -287,24 +305,35 @@ export default function TranslationPanel({
         <label className="text-sm font-medium" htmlFor="translation-model">
           Модель перекладу
         </label>
-        <NativeSelect
-          id="translation-model"
-          className="w-full min-w-0"
-          value={model}
+        {/* Cloud catalogs hold hundreds of models, so the picker filters as you type. */}
+        <Combobox
+          items={availableModels.map(({ id }) => id)}
+          value={model || null}
           disabled={translating || availableModels.length === 0}
-          onChange={(event) => {
-            onSettingsChange({ ...settings, model: event.target.value });
+          autoHighlight
+          onValueChange={(value) => {
+            if (value) onSettingsChange({ ...settings, model: value });
           }}
         >
-          <NativeSelectOption value="" disabled>
-            {models.status === "loading" ? "Перевіряємо сервер перекладу…" : "Виберіть модель"}
-          </NativeSelectOption>
-          {availableModels.map(({ id }) => (
-            <NativeSelectOption key={id} value={id}>
-              {id}
-            </NativeSelectOption>
-          ))}
-        </NativeSelect>
+          <ComboboxInput
+            id="translation-model"
+            className="w-full min-w-0"
+            spellCheck={false}
+            placeholder={
+              models.status === "loading" ? "Перевіряємо сервер перекладу…" : "Виберіть модель"
+            }
+          />
+          <ComboboxContent>
+            <ComboboxEmpty>Моделі не знайдено.</ComboboxEmpty>
+            <ComboboxList>
+              {(id: string) => (
+                <ComboboxItem key={id} value={id}>
+                  {id}
+                </ComboboxItem>
+              )}
+            </ComboboxList>
+          </ComboboxContent>
+        </Combobox>
       </div>
       {models.status === "error" ? (
         <p role="status" className="text-sm text-muted-foreground">

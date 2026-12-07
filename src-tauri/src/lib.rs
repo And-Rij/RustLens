@@ -32,6 +32,8 @@ fn specta_builder() -> Builder<tauri::Wry> {
         ocr::recognize_fragment,
         translation::list_translation_models,
         translation::translate_text,
+        translation::has_api_key,
+        translation::set_api_key,
         history::list_history,
         history::set_history_export_mark,
         history::delete_history_entry,

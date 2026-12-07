@@ -95,6 +95,7 @@ fn normalize(mut settings: AppSettings) -> AppSettings {
     settings.model = settings.model.trim().to_string();
     settings.shortcut = settings.shortcut.trim().to_string();
     settings.engine.custom_url = settings.engine.custom_url.trim().to_string();
+    settings.engine.extra_params = settings.engine.extra_params.trim().to_string();
     if settings.shortcut.is_empty() {
         settings.shortcut = shortcut::DEFAULT_SHORTCUT.to_string();
     }
@@ -170,6 +171,7 @@ pub async fn update_settings(
 ) -> Result<AppSettings, String> {
     let _update = state.update.lock().await;
     let mut normalized = normalize(settings);
+    normalized.engine.extra_params()?;
     let previous = state.current()?;
     if normalized.shortcut != previous.shortcut || !shortcut::is_registered(&app) {
         normalized.shortcut = shortcut::rebind(&app, &normalized.shortcut)?;
