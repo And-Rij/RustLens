@@ -48,6 +48,8 @@ pub struct AppSettings {
     pub theme: ThemeMode,
     pub shortcut: String,
     pub engine: TranslationEngine,
+    /// The welcome screen was finished; until then the main window shows it instead of the app.
+    pub onboarded: bool,
 }
 
 impl Default for AppSettings {
@@ -58,6 +60,7 @@ impl Default for AppSettings {
             theme: ThemeMode::System,
             shortcut: shortcut::DEFAULT_SHORTCUT.to_string(),
             engine: TranslationEngine::default(),
+            onboarded: false,
         }
     }
 }
@@ -122,7 +125,7 @@ fn merge(
 }
 
 fn parse_settings(value: Option<serde_json::Value>) -> AppSettings {
-    let Some(serde_json::Value::Object(saved)) = value else {
+    let Some(serde_json::Value::Object(mut saved)) = value else {
         if value.is_some() {
             log::warn!("Saved settings are not an object, falling back to defaults");
         }
@@ -132,6 +135,8 @@ fn parse_settings(value: Option<serde_json::Value>) -> AppSettings {
     else {
         return AppSettings::default();
     };
+    // Files written before the welcome screen existed belong to people who already set the app up.
+    saved.entry("onboarded").or_insert(true.into());
     merge(&mut merged, saved);
 
     match serde_json::from_value::<AppSettings>(serde_json::Value::Object(merged)) {
@@ -268,6 +273,14 @@ mod tests {
         assert_eq!(parsed.theme, ThemeMode::Dark);
         assert_eq!(parsed.shortcut, shortcut::DEFAULT_SHORTCUT);
         assert_eq!(parsed.engine, TranslationEngine::default());
+        assert!(parsed.onboarded);
+    }
+
+    #[test]
+    fn only_a_fresh_install_starts_with_the_welcome_screen() {
+        assert!(!parse_settings(None).onboarded);
+        assert!(!parse_settings(Some(json!({ "onboarded": false }))).onboarded);
+        assert!(parse_settings(Some(json!({ "model": "x" }))).onboarded);
     }
 
     #[test]
@@ -299,6 +312,7 @@ mod tests {
             theme: ThemeMode::Light,
             shortcut: "  ".into(),
             engine: TranslationEngine::default(),
+            onboarded: true,
         });
 
         assert_eq!(normalized.model, "translategemma-4b");

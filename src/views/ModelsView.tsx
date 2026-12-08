@@ -1,4 +1,4 @@
-import { useEffect, useState, useTransition } from "react";
+import { useEffect, useRef, useState, useTransition } from "react";
 import { HardDriveDownload, Server } from "lucide-react";
 import type {
   BuiltinState,
@@ -98,11 +98,14 @@ function modelSummary(models: TranslationModel[]) {
 export default function ModelsView({
   engine,
   model,
+  advanced = true,
   onChange,
   onModelChange,
 }: {
   engine: TranslationEngine;
   model: string;
+  /** False on the welcome screen: request params only confuse a first setup. */
+  advanced?: boolean;
   onChange: (engine: TranslationEngine) => void;
   onModelChange: (model: string) => void;
 }) {
@@ -114,6 +117,19 @@ export default function ModelsView({
   const [builtinState, setBuiltinState] = useState<BuiltinState | null>(null);
   // Before the files exist there is nothing to connect to; the download card says what to do.
   const waitingForBuiltin = builtin && builtinState !== "ready";
+  const details = useRef<HTMLDivElement>(null);
+  const revealDetails = useRef(false);
+
+  // The engine list is long: after a click the chosen engine's download, key or address
+  // would otherwise sit below the fold. Arrow keys skip this so focus stays in view.
+  useEffect(() => {
+    if (!revealDetails.current) return;
+    revealDetails.current = false;
+    const element = details.current;
+    if (element && element.getBoundingClientRect().top > window.innerHeight * 0.6) {
+      element.scrollIntoView({ block: "start" });
+    }
+  }, [kind]);
 
   useEffect(() => {
     if (waitingForBuiltin) return;
@@ -156,11 +172,13 @@ export default function ModelsView({
         </FieldDescription>
         <RadioGroup
           value={kind}
-          onValueChange={(value) => {
+          onValueChange={(value, { event }) => {
             const next = [...builtinEngines, ...localEngines, ...cloudEngines].find(
               (item) => item.kind === value,
             );
-            if (next) onChange({ ...engine, kind: next.kind });
+            if (!next) return;
+            revealDetails.current = !(event instanceof KeyboardEvent);
+            onChange({ ...engine, kind: next.kind });
           }}
         >
           <p className="text-xs text-muted-foreground">Вбудована</p>
@@ -172,68 +190,72 @@ export default function ModelsView({
         </RadioGroup>
       </FieldSet>
 
-      {kind === "custom" ? (
-        // Keyed so the draft resets when the saved address changes elsewhere.
-        <CustomUrlForm
-          key={customUrl}
-          saved={customUrl}
-          onSave={(url) => onChange({ ...engine, customUrl: url })}
+      <div ref={details} className="flex scroll-mt-8 flex-col gap-8">
+        {kind === "custom" ? (
+          // Keyed so the draft resets when the saved address changes elsewhere.
+          <CustomUrlForm
+            key={customUrl}
+            saved={customUrl}
+            onSave={(url) => onChange({ ...engine, customUrl: url })}
+          />
+        ) : null}
+
+        {builtin ? <BuiltinModelCard onStateChange={setBuiltinState} /> : null}
+
+        {cloud ? (
+          <ApiKeyForm key={cloud.kind} engine={cloud} onSaved={() => setRevision((value) => value + 1)} />
+        ) : null}
+
+        {waitingForBuiltin ? null : (
+          <>
+        <Item variant="outline">
+          <ItemMedia variant="icon">
+            <Server aria-hidden="true" />
+          </ItemMedia>
+          <ItemContent>
+            <ItemTitle>З’єднання</ItemTitle>
+            <ItemDescription role="status">
+              {check.status === "loading"
+                ? builtin
+                  ? "Запускаємо модель… Перший запуск на відеокарті триває до 20 секунд."
+                  : "Перевіряємо сервер…"
+                : check.status === "error"
+                  ? "Немає з’єднання."
+                  : modelSummary(check.models)}
+            </ItemDescription>
+          </ItemContent>
+          <ItemActions>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={check.status === "loading"}
+              onClick={() => setRevision((value) => value + 1)}
+            >
+              Перевірити
+            </Button>
+          </ItemActions>
+        </Item>
+        {check.status === "ready" && check.models.length > 0 ? (
+          <ModelField models={check.models} model={model} onChange={onModelChange} />
+        ) : null}
+        {check.status === "error" ? (
+          <Alert variant="destructive">
+            <AlertTitle>Немає з’єднання</AlertTitle>
+            <AlertDescription>{check.message}</AlertDescription>
+          </Alert>
+        ) : null}
+          </>
+        )}
+      </div>
+
+      {advanced ? (
+        <ExtraParamsForm
+          key={extraParams}
+          saved={extraParams}
+          onSave={(params) => onChange({ ...engine, extraParams: params })}
         />
       ) : null}
-
-      {builtin ? <BuiltinModelCard onStateChange={setBuiltinState} /> : null}
-
-      {cloud ? (
-        <ApiKeyForm key={cloud.kind} engine={cloud} onSaved={() => setRevision((value) => value + 1)} />
-      ) : null}
-
-      {waitingForBuiltin ? null : (
-        <>
-      <Item variant="outline">
-        <ItemMedia variant="icon">
-          <Server aria-hidden="true" />
-        </ItemMedia>
-        <ItemContent>
-          <ItemTitle>З’єднання</ItemTitle>
-          <ItemDescription role="status">
-            {check.status === "loading"
-              ? builtin
-                ? "Запускаємо модель… Перший запуск на відеокарті триває до 20 секунд."
-                : "Перевіряємо сервер…"
-              : check.status === "error"
-                ? "Немає з’єднання."
-                : modelSummary(check.models)}
-          </ItemDescription>
-        </ItemContent>
-        <ItemActions>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            disabled={check.status === "loading"}
-            onClick={() => setRevision((value) => value + 1)}
-          >
-            Перевірити
-          </Button>
-        </ItemActions>
-      </Item>
-      {check.status === "ready" && check.models.length > 0 ? (
-        <ModelField models={check.models} model={model} onChange={onModelChange} />
-      ) : null}
-      {check.status === "error" ? (
-        <Alert variant="destructive">
-          <AlertTitle>Немає з’єднання</AlertTitle>
-          <AlertDescription>{check.message}</AlertDescription>
-        </Alert>
-      ) : null}
-        </>
-      )}
-
-      <ExtraParamsForm
-        key={extraParams}
-        saved={extraParams}
-        onSave={(params) => onChange({ ...engine, extraParams: params })}
-      />
     </div>
   );
 }
@@ -317,7 +339,20 @@ function BuiltinModelCard({ onStateChange }: { onStateChange: (state: BuiltinSta
     });
   }
 
-  if (!status) return null;
+  if (!status) {
+    // Takes the card's place right away, so the page does not jump and the reveal scroll lands on it.
+    return (
+      <Item variant="outline">
+        <ItemMedia variant="icon">
+          <HardDriveDownload aria-hidden="true" />
+        </ItemMedia>
+        <ItemContent>
+          <ItemTitle>Файли моделі</ItemTitle>
+          <ItemDescription role="status">Перевіряємо файли моделі…</ItemDescription>
+        </ItemContent>
+      </Item>
+    );
+  }
   const { state, downloadedMb: downloaded, totalMb: total } = status;
   const remaining = total - downloaded;
   const percent = total > 0 ? Math.floor((downloaded / total) * 100) : 0;

@@ -27,6 +27,7 @@ import HistoryPanel from "@/views/HistoryPanel";
 import RecognizedText from "@/views/RecognizedText";
 import ModelsView from "@/views/ModelsView";
 import SettingsView from "@/views/SettingsView";
+import WelcomeView from "@/views/WelcomeView";
 import AppSidebar, { screenLabels, type Screen } from "@/views/AppSidebar";
 import { useTauriEvent } from "@/hooks/use-tauri-event";
 
@@ -273,6 +274,17 @@ function App({ compact }: { compact: boolean }) {
         {preview}
         {problemAlert}
       </main>
+    );
+  }
+
+  if (settingsReady && !settings.onboarded) {
+    return (
+      <WelcomeView
+        settings={settings}
+        settingsReady={settingsReady}
+        problem={problemAlert}
+        onChange={saveSettings}
+      />
     );
   }
 

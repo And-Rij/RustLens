@@ -22,6 +22,8 @@ export const defaultSettings: AppSettings = {
   theme: "system",
   shortcut: "Ctrl+Shift+L",
   engine: { kind: "llamaApp", customUrl: "", extraParams: "" },
+  // True until Rust says otherwise, so people who already set the app up never see the welcome screen flash.
+  onboarded: true,
 };
 
 type CommandResult<T> = { status: "ok"; data: T } | { status: "error"; error: string };

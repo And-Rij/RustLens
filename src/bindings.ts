@@ -46,6 +46,8 @@ export type AppSettings = {
 	theme: ThemeMode,
 	shortcut: string,
 	engine: TranslationEngine,
+	/**  The welcome screen was finished; until then the main window shows it instead of the app. */
+	onboarded: boolean,
 };
 
 export type BuiltinState = "unsupported" | "missing" | "downloading" | "verifying" | "ready";
