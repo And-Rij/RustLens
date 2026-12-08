@@ -1,8 +1,10 @@
 [package]
 name = "rustlens"
 version = "0.1.0"
-description = "A Tauri App"
-authors = ["you"]
+description = "Screen text translator for games with translation history and Anki export"
+authors = ["And-Rij"]
+repository = "https://github.com/And-Rij/RustLens"
+license = "MIT"
 edition = "2024"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
