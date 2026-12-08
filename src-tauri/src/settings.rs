@@ -137,6 +137,10 @@ fn parse_settings(value: Option<serde_json::Value>) -> AppSettings {
     };
     // Files written before the welcome screen existed belong to people who already set the app up.
     saved.entry("onboarded").or_insert(true.into());
+    // Files from before the engine choice (0.1.0) were set up for Llama App, the only engine then.
+    saved
+        .entry("engine")
+        .or_insert(serde_json::json!({ "kind": "llamaApp" }));
     merge(&mut merged, saved);
 
     match serde_json::from_value::<AppSettings>(serde_json::Value::Object(merged)) {
@@ -234,7 +238,12 @@ pub async fn update_settings(
     state.replace(normalized.clone())?;
     apply_theme(&app, normalized.theme);
     // Free the built-in model's memory as soon as another engine is chosen; warm it when it is chosen.
-    if Device::of(normalized.engine.kind).is_some() {
+    let device = Device::of(normalized.engine.kind);
+    if device.is_some() {
+        // A GPU start still in progress would make the CPU start wait behind it.
+        if device != Device::of(previous.engine.kind) {
+            app.state::<BuiltinServer>().stop();
+        }
         builtin_server::prewarm(&app, normalized.engine.kind);
     } else {
         app.state::<BuiltinServer>().stop();
@@ -272,13 +281,17 @@ mod tests {
         assert_eq!(parsed.languages, TranslationLanguages::default());
         assert_eq!(parsed.theme, ThemeMode::Dark);
         assert_eq!(parsed.shortcut, shortcut::DEFAULT_SHORTCUT);
-        assert_eq!(parsed.engine, TranslationEngine::default());
+        assert_eq!(parsed.engine.kind, crate::translation::EngineKind::LlamaApp);
         assert!(parsed.onboarded);
     }
 
     #[test]
     fn only_a_fresh_install_starts_with_the_welcome_screen() {
         assert!(!parse_settings(None).onboarded);
+        assert_eq!(
+            parse_settings(None).engine.kind,
+            crate::translation::EngineKind::BuiltinGpu
+        );
         assert!(!parse_settings(Some(json!({ "onboarded": false }))).onboarded);
         assert!(parse_settings(Some(json!({ "model": "x" }))).onboarded);
     }

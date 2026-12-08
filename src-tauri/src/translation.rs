@@ -15,7 +15,6 @@ use crate::{
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub enum EngineKind {
-    #[default]
     LlamaApp,
     Ollama,
     LmStudio,
@@ -24,6 +23,9 @@ pub enum EngineKind {
     Gemini,
     OpenRouter,
     DeepSeek,
+    /// Default for a fresh install: it needs no other program, so the welcome screen starts
+    /// on its download card instead of a connection error.
+    #[default]
     BuiltinGpu,
     BuiltinCpu,
 }
@@ -703,7 +705,10 @@ mod tests {
 
         tauri::async_runtime::block_on(async {
             let client = TranslationClient::new().unwrap();
-            let engine = TranslationEngine::default();
+            let engine = TranslationEngine {
+                kind: EngineKind::LlamaApp,
+                ..TranslationEngine::default()
+            };
             let base = engine.api_base().unwrap();
             for (source, target, text, expected) in cases {
                 let languages = TranslationLanguages { source, target };

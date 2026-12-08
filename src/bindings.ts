@@ -60,7 +60,12 @@ export type BuiltinStatus = {
 	error: string | null,
 };
 
-export type EngineKind = "llamaApp" | "ollama" | "lmStudio" | "custom" | "openAi" | "gemini" | "openRouter" | "deepSeek" | "builtinGpu" | "builtinCpu";
+export type EngineKind = "llamaApp" | "ollama" | "lmStudio" | "custom" | "openAi" | "gemini" | "openRouter" | "deepSeek" | 
+/**
+ *  Default for a fresh install: it needs no other program, so the welcome screen starts
+ *  on its download card instead of a connection error.
+ */
+"builtinGpu" | "builtinCpu";
 
 export type ExportResult = {
 	count: number,

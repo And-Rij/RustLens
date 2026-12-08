@@ -88,8 +88,12 @@ pub fn run() {
             // Alt+F4 in the overlay must end the capture like Esc, or the next capture is refused.
             // Our own code closes the overlay with `destroy`, which sends no close request.
             if window.label() == overlay::LABEL {
-                if let tauri::WindowEvent::CloseRequested { .. } = event {
+                if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                    // We destroy it ourselves; letting Tauri close it too would close it twice.
+                    api.prevent_close();
                     let _ = capture::cancel_capture(window.app_handle().clone());
+                    // Without an active session there is nothing to cancel, but the window still goes.
+                    overlay::close(window.app_handle());
                 }
                 return;
             }

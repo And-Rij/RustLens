@@ -1,6 +1,6 @@
 [package]
 name = "rustlens"
-version = "0.1.0"
+version = "0.2.0"
 description = "Screen text translator for games with translation history and Anki export"
 authors = ["And-Rij"]
 repository = "https://github.com/And-Rij/RustLens"
