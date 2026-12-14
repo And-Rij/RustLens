@@ -7,14 +7,24 @@ use tauri::{AppHandle, Emitter, Manager, WebviewWindow, async_runtime::spawn_blo
 
 use crate::{capture::MAIN_LABEL, result_window};
 
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 const DB_FILE_NAME: &str = "history.sqlite3";
 const DEFAULT_HISTORY_LIMIT: u32 = 100;
 const MAX_HISTORY_LIMIT: u32 = 1000;
 const HISTORY_ENTRY_UPDATED_EVENT: &str = "history-entry-updated";
 /// Column order must match `row_to_entry`.
-const ENTRY_COLUMNS: &str =
-    "id, source_text, translated_text, source_lang, target_lang, created_at, marked_for_export";
+const ENTRY_COLUMNS: &str = "id, source_text, translated_text, source_lang, target_lang, \
+     created_at, marked_for_export, meaning, examples, context";
+
+/// An explained word: `source_text` holds the word, `translated_text` its short translation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct WordDetails {
+    pub(crate) meaning: String,
+    pub(crate) examples: Vec<String>,
+    /// The recognized line the word was explained in.
+    pub(crate) context: String,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
@@ -26,6 +36,8 @@ pub(crate) struct HistoryEntry {
     pub(crate) target_lang: String,
     pub(crate) created_at: String,
     pub(crate) marked_for_export: bool,
+    /// Present only for explained words; translations of whole fragments have none.
+    pub(crate) word: Option<WordDetails>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
@@ -73,6 +85,15 @@ fn db_error(context: &str, error: impl std::fmt::Display, message: &str) -> Stri
 }
 
 fn row_to_entry(row: &Row<'_>) -> rusqlite::Result<HistoryEntry> {
+    let meaning: Option<String> = row.get(7)?;
+    let word = match meaning {
+        Some(meaning) => Some(WordDetails {
+            meaning,
+            examples: split_examples(&row.get::<_, Option<String>>(8)?.unwrap_or_default()),
+            context: row.get::<_, Option<String>>(9)?.unwrap_or_default(),
+        }),
+        None => None,
+    };
     Ok(HistoryEntry {
         id: row.get(0)?,
         source_text: row.get(1)?,
@@ -81,7 +102,26 @@ fn row_to_entry(row: &Row<'_>) -> rusqlite::Result<HistoryEntry> {
         target_lang: row.get(4)?,
         created_at: row.get(5)?,
         marked_for_export: row.get(6)?,
+        word,
     })
+}
+
+/// Examples are single sentences, so one per line is enough and keeps the column searchable.
+fn join_examples(examples: &[String]) -> String {
+    examples
+        .iter()
+        .map(|example| example.split_whitespace().collect::<Vec<_>>().join(" "))
+        .filter(|example| !example.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn split_examples(examples: &str) -> Vec<String> {
+    examples
+        .lines()
+        .filter(|line| !line.is_empty())
+        .map(str::to_owned)
+        .collect()
 }
 
 pub(crate) fn open_history(path: &Path) -> Result<Connection, String> {
@@ -178,6 +218,23 @@ pub(crate) fn open_history(path: &Path) -> Result<Connection, String> {
         })?;
     }
 
+    // Explained words share the table, so search, marks, deletion and export work for both.
+    if version < 3 {
+        tx.execute_batch(
+            "ALTER TABLE translations ADD COLUMN meaning TEXT;
+             ALTER TABLE translations ADD COLUMN examples TEXT;
+             ALTER TABLE translations ADD COLUMN context TEXT;
+             PRAGMA user_version = 3;",
+        )
+        .map_err(|error| {
+            db_error(
+                "Could not migrate history database to v3",
+                error,
+                "Не вдалося оновити таблицю історії перекладів.",
+            )
+        })?;
+    }
+
     tx.commit().map_err(|error| {
         db_error(
             "Could not commit history migration",
@@ -226,6 +283,96 @@ pub(crate) fn insert_translation(
             "Не вдалося зберегти переклад в історію.",
         )
     })
+}
+
+/// A word to save: what the explanation model returned for one item.
+pub(crate) struct NewWord {
+    pub(crate) word: String,
+    pub(crate) translation: String,
+    pub(crate) meaning: String,
+    pub(crate) examples: Vec<String>,
+}
+
+/// Saves explained words of one line. Explaining the same word in the same line again refreshes
+/// its row instead of adding a copy, and keeps its export mark.
+pub(crate) fn save_words(
+    conn: &Connection,
+    words: &[NewWord],
+    context: &str,
+    source_lang: &str,
+    target_lang: &str,
+) -> Result<Vec<HistoryEntry>, String> {
+    let failed = |error: rusqlite::Error| {
+        db_error(
+            "Could not save explained words to history",
+            error,
+            "Не вдалося зберегти пояснення в історію.",
+        )
+    };
+    let context = context.trim();
+    let tx = conn.unchecked_transaction().map_err(failed)?;
+    let mut saved = Vec::with_capacity(words.len());
+    for word in words {
+        let (text, translation, meaning) = (
+            word.word.trim(),
+            word.translation.trim(),
+            word.meaning.trim(),
+        );
+        if text.is_empty() || meaning.is_empty() {
+            continue;
+        }
+        let examples = join_examples(&word.examples);
+        let params = (
+            text,
+            translation,
+            source_lang,
+            target_lang,
+            meaning,
+            &examples,
+            context,
+        );
+        let updated = tx
+            .query_row(
+                &format!(
+                    "UPDATE translations
+                     SET translated_text = ?2, meaning = ?5, examples = ?6
+                     WHERE id = (
+                         SELECT id FROM translations
+                         WHERE meaning IS NOT NULL AND source_text = ?1 AND context = ?7
+                           AND source_lang = ?3 AND target_lang = ?4
+                         ORDER BY id DESC LIMIT 1
+                     )
+                     RETURNING {ENTRY_COLUMNS}"
+                ),
+                params,
+                row_to_entry,
+            )
+            .map(Some)
+            .or_else(|error| match error {
+                rusqlite::Error::QueryReturnedNoRows => Ok(None),
+                other => Err(other),
+            })
+            .map_err(failed)?;
+        let entry = match updated {
+            Some(entry) => entry,
+            None => tx
+                .query_one(
+                    &format!(
+                        "INSERT INTO translations
+                             (source_text, translated_text, source_lang, target_lang,
+                              meaning, examples, context)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                         RETURNING {ENTRY_COLUMNS}"
+                    ),
+                    params,
+                    row_to_entry,
+                )
+                .map_err(failed)?,
+        };
+        saved.push(entry);
+    }
+    tx.commit().map_err(failed)?;
+    Ok(saved)
 }
 
 pub(crate) fn set_translation_export_mark(
@@ -530,6 +677,21 @@ pub(crate) async fn record_translation(
     .await
 }
 
+pub(crate) async fn record_words(
+    app: AppHandle,
+    words: Vec<NewWord>,
+    context: String,
+    source_lang: &'static str,
+    target_lang: &'static str,
+) -> Result<Vec<HistoryEntry>, String> {
+    run_db(
+        app,
+        "Не вдалося зберегти пояснення в історію.",
+        move |conn| save_words(conn, &words, &context, source_lang, target_lang),
+    )
+    .await
+}
+
 #[tauri::command]
 #[specta::specta]
 pub(crate) async fn list_history(
@@ -661,7 +823,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 2);
+        assert_eq!(version, 3);
 
         let mut stmt = conn.prepare("PRAGMA table_info(translations)").unwrap();
         let columns: Vec<String> = stmt
@@ -680,6 +842,9 @@ mod tests {
                 "target_lang",
                 "created_at",
                 "marked_for_export",
+                "meaning",
+                "examples",
+                "context",
             ]
         );
     }
@@ -701,7 +866,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 2);
+        assert_eq!(version, 3);
 
         let translated: String = conn
             .query_row(
@@ -714,7 +879,7 @@ mod tests {
     }
 
     #[test]
-    fn open_history_migrates_v1_database_to_v2_preserving_rows() {
+    fn open_history_migrates_v1_database_to_v3_preserving_rows() {
         let temp = TempDb::new();
         fs::create_dir_all(&temp.dir).unwrap();
         {
@@ -739,12 +904,13 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 2);
+        assert_eq!(version, 3);
 
         let page = list_translations(&conn, None, false, 10).unwrap();
         assert_eq!(page.entries.len(), 1);
         assert_eq!(page.entries[0].source_text, "Legacy");
         assert!(!page.entries[0].marked_for_export);
+        assert_eq!(page.entries[0].word, None);
         assert_eq!(page.export_total, 0);
     }
 
@@ -753,11 +919,57 @@ mod tests {
         let temp = TempDb::new();
         {
             let conn = open_history(&temp.path).unwrap();
-            conn.execute_batch("PRAGMA user_version = 3;").unwrap();
+            conn.execute_batch("PRAGMA user_version = 4;").unwrap();
         }
 
         let result = open_history(&temp.path);
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn save_words_refreshes_the_same_word_in_the_same_line_and_keeps_its_mark() {
+        let temp = TempDb::new();
+        let conn = open_history(&temp.path).unwrap();
+        let word = |translation: &str| NewWord {
+            word: " wits ".into(),
+            translation: translation.into(),
+            meaning: "Your ability to think quickly.".into(),
+            examples: vec![
+                "He lived by his wits.".into(),
+                " ".into(),
+                "Keep\nyour wits.".into(),
+            ],
+        };
+        let line = "Keep your blade sharp and your wits sharper.";
+
+        let first = save_words(&conn, &[word("кмітливість")], line, "en", "uk").unwrap();
+        assert_eq!(first[0].source_text, "wits");
+        let details = first[0].word.as_ref().unwrap();
+        assert_eq!(
+            details.examples,
+            ["He lived by his wits.", "Keep your wits."]
+        );
+        assert_eq!(details.context, line);
+        set_translation_export_mark(&conn, first[0].id, true).unwrap();
+
+        let again = save_words(&conn, &[word("розум")], line, "en", "uk").unwrap();
+        assert_eq!(again[0].id, first[0].id);
+        assert_eq!(again[0].translated_text, "розум");
+        assert!(again[0].marked_for_export);
+
+        let other_line =
+            save_words(&conn, &[word("розум")], "At your wits' end.", "en", "uk").unwrap();
+        assert_ne!(other_line[0].id, first[0].id);
+        let empty = NewWord {
+            meaning: " ".into(),
+            ..word("x")
+        };
+        assert!(
+            save_words(&conn, &[empty], line, "en", "uk")
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(list_translations(&conn, None, false, 10).unwrap().total, 2);
     }
 
     #[test]

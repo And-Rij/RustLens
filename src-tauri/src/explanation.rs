@@ -3,28 +3,39 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
-use tauri::{Manager, State, WebviewWindow};
+use tauri::{Emitter, Manager, State, WebviewWindow};
 use tauri_plugin_log::log;
 
 use crate::{
     builtin_model::BuiltinModel,
     builtin_server::Device,
     capture::MAIN_LABEL,
+    history::{self, NewWord},
     result_window,
     translation::{TranslationClient, TranslationEngine, TranslationLanguages},
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, specta::Type)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct ExplanationItem {
     phrase: String,
     meaning: String,
     translation: String,
     examples: Vec<String>,
+    // Filled by RustLens after saving, never by the model.
+    #[serde(default)]
+    history_id: Option<u32>,
+    #[serde(default)]
+    marked_for_export: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, specta::Type)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct Explanation {
     items: Vec<ExplanationItem>,
+    /// The explanation is still shown when saving it failed.
+    #[serde(default)]
+    history_error: Option<String>,
 }
 
 /// Local servers (llama.cpp, Ollama, LM Studio) turn it into a grammar, so even a 4B model
@@ -129,7 +140,11 @@ fn parse(content: &str) -> Result<Explanation, serde_json::Error> {
         _ => content,
     };
     let mut explanation: Explanation = serde_json::from_str(json)?;
+    // A cloud model may echo any key; only RustLens sets these.
+    explanation.history_error = None;
     for item in &mut explanation.items {
+        item.history_id = None;
+        item.marked_for_export = false;
         for field in [&mut item.phrase, &mut item.meaning, &mut item.translation] {
             *field = field.trim().to_owned();
         }
@@ -192,8 +207,8 @@ pub(crate) async fn explain_text(
         return Err("Пояснення не вмістилося у відповідь. Виділіть коротший фрагмент.".into());
     }
     let content = choice.message.content.unwrap_or_default();
-    match parse(&content) {
-        Ok(explanation) if !explanation.items.is_empty() => Ok(explanation),
+    let mut explanation = match parse(&content) {
+        Ok(explanation) if !explanation.items.is_empty() => explanation,
         result => {
             // Only where parsing stopped: serde's message may quote the reply, and with it the user's text.
             log::error!(
@@ -203,12 +218,44 @@ pub(crate) async fn explain_text(
                     .err()
                     .map(|error| (error.classify(), error.line(), error.column()))
             );
-            Err(
+            return Err(
                 "Модель відповіла не у форматі пояснення. Спробуйте ще раз або виберіть іншу модель."
                     .into(),
-            )
+            );
         }
+    };
+
+    let words = explanation
+        .items
+        .iter()
+        .map(|item| NewWord {
+            word: item.phrase.clone(),
+            translation: item.translation.clone(),
+            meaning: item.meaning.clone(),
+            examples: item.examples.clone(),
+        })
+        .collect();
+    let app = window.app_handle();
+    match history::record_words(
+        app.clone(),
+        words,
+        text.to_owned(),
+        languages.source.code(),
+        languages.target.code(),
+    )
+    .await
+    {
+        Ok(entries) => {
+            // `parse` already dropped what `save_words` skips, so the rows follow the items 1:1.
+            for (item, entry) in explanation.items.iter_mut().zip(entries) {
+                item.history_id = Some(entry.id);
+                item.marked_for_export = entry.marked_for_export;
+            }
+            let _ = app.emit_to(MAIN_LABEL, "history-updated", ());
+        }
+        Err(error) => explanation.history_error = Some(error),
     }
+    Ok(explanation)
 }
 
 #[cfg(test)]
@@ -277,7 +324,7 @@ mod tests {
     #[test]
     fn parse_accepts_fenced_json_and_drops_empty_parts() {
         let content = "Here you go:\n```json\n{\"items\": [\
-            {\"phrase\": \" wits \", \"meaning\": \"Cleverness.\", \"translation\": \"кмітливість\", \"examples\": [\"Use your wits.\", \" \"]},\
+            {\"phrase\": \" wits \", \"meaning\": \"Cleverness.\", \"translation\": \"кмітливість\", \"examples\": [\"Use your wits.\", \" \"], \"historyId\": 7, \"markedForExport\": true},\
             {\"phrase\": \"\", \"meaning\": \"x\", \"translation\": \"\", \"examples\": []}\
         ]}\n```";
         let explanation = parse(content).unwrap();
@@ -288,6 +335,8 @@ mod tests {
                 meaning: "Cleverness.".into(),
                 translation: "кмітливість".into(),
                 examples: vec!["Use your wits.".into()],
+                history_id: None,
+                marked_for_export: false,
             }]
         );
         assert!(parse("I cannot help with that.").is_err());

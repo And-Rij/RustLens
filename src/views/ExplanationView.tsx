@@ -1,6 +1,12 @@
 import { errorMessage, explainText } from "@/api/capture-api";
-import type { Explanation, TranslationEngine, TranslationLanguages } from "@/bindings";
+import type {
+  Explanation,
+  ExplanationItem,
+  TranslationEngine,
+  TranslationLanguages,
+} from "@/bindings";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { ExportMarkButton, useExportMark } from "@/views/ExportMark";
 
 export type ExplainerSettings = { engine: TranslationEngine; model: string };
 
@@ -51,12 +57,14 @@ export default function ExplanationView({
   state,
   pending,
   builtin,
+  compact,
 }: {
   /** Only a result for the current text, or null. */
   state: ExplanationState | null;
   pending: boolean;
   /** The built-in server starts on the first explanation, which takes a while. */
   builtin: boolean;
+  compact: boolean;
 }) {
   if (pending) {
     return (
@@ -75,31 +83,74 @@ export default function ExplanationView({
   }
   if (state?.status !== "ready") return null;
 
-  const { source, target } = state.request.languages;
+  const { languages } = state.request;
   return (
     <section aria-label="Пояснення" className="flex flex-col gap-3">
       <h2 className="text-sm font-medium">Пояснення</h2>
       {state.explanation.items.map((item, index) => (
-        <article key={index} className="flex flex-col gap-1">
-          <h3 className="text-sm font-semibold">
-            <span lang={source}>{item.phrase}</span>
-            {item.translation ? (
-              <span lang={target} className="font-normal text-muted-foreground">
-                {" "}— {item.translation}
-              </span>
-            ) : null}
-          </h3>
-          <p lang={source} className="text-sm leading-relaxed">{item.meaning}</p>
-          {item.examples.length > 0 ? (
-            <ul lang={source} className="flex list-disc flex-col gap-1 pl-4 text-sm text-muted-foreground">
-              {item.examples.map((example, exampleIndex) => (
-                <li key={exampleIndex}>{example}</li>
-              ))}
-            </ul>
-          ) : null}
-        </article>
+        <ExplanationItemView
+          key={index}
+          item={item}
+          languages={languages}
+          compact={compact}
+        />
       ))}
+      {state.explanation.historyError ? (
+        <Alert variant="destructive" role="alert">
+          <AlertTitle>Не вдалося зберегти в історію</AlertTitle>
+          <AlertDescription>{state.explanation.historyError}</AlertDescription>
+        </Alert>
+      ) : null}
       <p className="text-xs text-muted-foreground">Пояснення пише мовна модель, вона може помилятися.</p>
     </section>
+  );
+}
+
+function ExplanationItemView({
+  item,
+  languages: { source, target },
+  compact,
+}: {
+  item: ExplanationItem;
+  languages: TranslationLanguages;
+  compact: boolean;
+}) {
+  const historyId = item.historyId ?? null;
+  const { mark, toggle } = useExportMark(historyId, item.markedForExport ?? false, compact);
+
+  return (
+    <article className="flex flex-col gap-1">
+      <div className="flex items-start justify-between gap-2">
+        <h3 className="text-sm font-semibold">
+          <span lang={source}>{item.phrase}</span>
+          {item.translation ? (
+            <span lang={target} className="font-normal text-muted-foreground">
+              {" "}— {item.translation}
+            </span>
+          ) : null}
+        </h3>
+        {historyId !== null ? (
+          <ExportMarkButton
+            marked={mark.marked}
+            updating={mark.updating}
+            onToggle={() => void toggle()}
+          />
+        ) : null}
+      </div>
+      <p lang={source} className="text-sm leading-relaxed">{item.meaning}</p>
+      {item.examples.length > 0 ? (
+        <ul lang={source} className="flex list-disc flex-col gap-1 pl-4 text-sm text-muted-foreground">
+          {item.examples.map((example, exampleIndex) => (
+            <li key={exampleIndex}>{example}</li>
+          ))}
+        </ul>
+      ) : null}
+      {mark.error ? (
+        <Alert variant="destructive" role="alert">
+          <AlertTitle>Не вдалося оновити позначку</AlertTitle>
+          <AlertDescription>{mark.error}</AlertDescription>
+        </Alert>
+      ) : null}
+    </article>
   );
 }

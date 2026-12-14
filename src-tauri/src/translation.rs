@@ -189,7 +189,7 @@ pub enum LanguageCode {
 }
 
 impl LanguageCode {
-    fn code(self) -> &'static str {
+    pub(crate) fn code(self) -> &'static str {
         self.prompt_parts().1
     }
 

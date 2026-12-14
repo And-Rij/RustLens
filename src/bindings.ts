@@ -81,6 +81,8 @@ export type EngineKind = "llamaApp" | "ollama" | "lmStudio" | "custom" | "openAi
 
 export type Explanation = {
 	items: ExplanationItem[],
+	/**  The explanation is still shown when saving it failed. */
+	historyError?: string | null,
 };
 
 export type ExplanationItem = {
@@ -88,6 +90,8 @@ export type ExplanationItem = {
 	meaning: string,
 	translation: string,
 	examples: string[],
+	historyId?: number | null,
+	markedForExport?: boolean,
 };
 
 export type ExportResult = {
@@ -115,6 +119,8 @@ export type HistoryEntry = {
 	targetLang: string,
 	createdAt: string,
 	markedForExport: boolean,
+	/**  Present only for explained words; translations of whole fragments have none. */
+	word: WordDetails | null,
 };
 
 export type HistoryPage = {
@@ -153,6 +159,14 @@ export type TranslationResult = {
 	text: string,
 	historyId: number | null,
 	historyError: string | null,
+};
+
+/**  An explained word: `source_text` holds the word, `translated_text` its short translation. */
+export type WordDetails = {
+	meaning: string,
+	examples: string[],
+	/**  The recognized line the word was explained in. */
+	context: string,
 };
 
 /* Tauri Specta runtime */

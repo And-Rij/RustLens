@@ -1,15 +1,12 @@
 import { startTransition, useActionState, useEffect, useRef, useState, type ReactNode } from "react";
-import { Bookmark, BookmarkCheck, Lightbulb } from "lucide-react";
+import { Lightbulb } from "lucide-react";
 import {
   errorMessage,
   listTranslationModels,
   onApiKeyUpdated,
-  onHistoryEntryUpdated,
-  setHistoryExportMark,
   translateText,
 } from "@/api/capture-api";
 import type {
-  HistoryEntry,
   TranslationEngine,
   TranslationLanguages,
   TranslationModel,
@@ -24,6 +21,7 @@ import ExplanationView, {
   type ExplainerSettings,
   type ExplanationRequest,
 } from "@/views/ExplanationView";
+import { ExportMarkButton, useExportMark } from "@/views/ExportMark";
 import ModelPicker from "@/views/ModelPicker";
 
 type Models =
@@ -48,13 +46,6 @@ type Translation =
       historyError: string | null;
     }
   | { status: "error"; request: TranslationRequest; message: string };
-
-type ExportMark = {
-  historyId: number;
-  marked: boolean;
-  updating: boolean;
-  error: string | null;
-};
 
 // Errors become state instead of being thrown: a rejected action would need an Error Boundary.
 async function runTranslation(_previous: Translation, request: TranslationRequest): Promise<Translation> {
@@ -129,7 +120,6 @@ export default function TranslationPanel({
   const [revision, setRevision] = useState(0);
   const [translation, translate, translating] = useActionState(runTranslation, { status: "idle" });
   const [explanation, explain, explaining] = useActionState(runExplanation, { status: "idle" });
-  const [exportMark, setExportMark] = useState<ExportMark | null>(null);
   const autoTranslated = useRef(false);
 
   const { kind, customUrl } = settings.engine;
@@ -174,10 +164,8 @@ export default function TranslationPanel({
   const current =
     translation.status !== "idle" && sameRequest(translation.request, request) ? translation : null;
   const historyId = current?.status === "ready" ? current.historyId : null;
-  const mark =
-    historyId !== null && exportMark?.historyId === historyId
-      ? exportMark
-      : { historyId, marked: false, updating: false, error: null };
+  // A new translation is never marked yet.
+  const { mark, toggle: toggleExportMark } = useExportMark(historyId, false, compact);
 
   function startTranslation() {
     if (canTranslate) startTransition(() => translate(request));
@@ -197,31 +185,6 @@ export default function TranslationPanel({
   function startExplanation() {
     if (explanationRequest && source !== "" && !sameLanguage) {
       startTransition(() => explain(explanationRequest));
-    }
-  }
-
-  useTauriEvent(
-    (callback) => onHistoryEntryUpdated(compact ? "result" : "main", callback),
-    (entry: HistoryEntry) => {
-      if (entry.id !== historyId) return;
-      setExportMark((previous) => ({
-        historyId: entry.id,
-        marked: entry.markedForExport,
-        updating: previous?.historyId === entry.id && previous.updating,
-        error: null,
-      }));
-    },
-  );
-
-  async function toggleExportMark() {
-    if (historyId === null || mark.updating) return;
-
-    setExportMark({ historyId, marked: mark.marked, updating: true, error: null });
-    try {
-      const updated = await setHistoryExportMark(historyId, !mark.marked);
-      setExportMark({ historyId, marked: updated.markedForExport, updating: false, error: null });
-    } catch (error) {
-      setExportMark({ historyId, marked: mark.marked, updating: false, error: errorMessage(error) });
     }
   }
 
@@ -248,21 +211,11 @@ export default function TranslationPanel({
           <div className="flex items-center justify-between gap-2">
             <h2 className="text-sm font-medium">Переклад</h2>
             {historyId !== null ? (
-              <Button
-                type="button"
-                variant={mark.marked ? "secondary" : "outline"}
-                size="sm"
-                aria-pressed={mark.marked}
-                disabled={mark.updating}
-                onClick={() => void toggleExportMark()}
-              >
-                {mark.marked ? (
-                  <BookmarkCheck data-icon="inline-start" aria-hidden="true" />
-                ) : (
-                  <Bookmark data-icon="inline-start" aria-hidden="true" />
-                )}
-                {mark.marked ? "В експорті" : "До експорту"}
-              </Button>
+              <ExportMarkButton
+                marked={mark.marked}
+                updating={mark.updating}
+                onToggle={() => void toggleExportMark()}
+              />
             ) : null}
           </div>
           <p className="whitespace-pre-wrap text-sm leading-relaxed">{current.text}</p>
@@ -284,6 +237,7 @@ export default function TranslationPanel({
         <ExplanationView
           state={currentExplanation}
           pending={explaining}
+          compact={compact}
           builtin={explainer.engine.kind === "builtinGpu" || explainer.engine.kind === "builtinCpu"}
         />
       ) : null}

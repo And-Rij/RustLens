@@ -27,7 +27,7 @@ import {
   revealLastExport,
   setHistoryExportMark,
 } from "@/api/capture-api";
-import type { ExportResult, HistoryEntry, HistoryPage } from "@/bindings";
+import type { ExportResult, HistoryEntry, HistoryPage, WordDetails } from "@/bindings";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -114,7 +114,7 @@ function describePage(page: HistoryPage, query: string, filter: HistoryFilter): 
       : `Позначено до експорту: ${page.exportTotal}.`;
   }
 
-  if (page.total === 0) return "Успішні переклади зберігаються локально.";
+  if (page.total === 0) return "Успішні переклади й пояснені слова зберігаються локально.";
   return shown < page.total
     ? `Показано ${shown} із ${page.total} збережених.`
     : `Збережено записів: ${page.total}.`;
@@ -203,7 +203,7 @@ export default function HistoryPanel() {
 
   const description = loaded
     ? describePage(page, activeQuery, activeFilter)
-    : "Останні збережені переклади.";
+    : "Останні збережені переклади й слова.";
 
   return (
     <Card>
@@ -284,7 +284,7 @@ export default function HistoryPanel() {
               <span className="break-all text-xs">{exportStatus.result.path}</span>
               <span>
                 {exportStatus.result.marksCleared
-                  ? "Позначки знято. Якщо імпорт в Anki не вдасться, позначте фрази знову."
+                  ? "Позначки знято. Якщо імпорт в Anki не вдасться, позначте записи знову."
                   : "Позначки не вдалося зняти — зніміть їх вручну, щоб не експортувати фрази повторно."}
               </span>
               <Button
@@ -336,7 +336,7 @@ export default function HistoryPanel() {
             <EmptyHeader>
               <EmptyTitle>Історія порожня</EmptyTitle>
               <EmptyDescription>
-                Успішні переклади автоматично з’являтимуться тут.
+                Успішні переклади й пояснені слова автоматично з’являтимуться тут.
               </EmptyDescription>
             </EmptyHeader>
           </Empty>
@@ -456,9 +456,12 @@ function HistoryRow({
       {first ? null : <Separator />}
       <div className={cn("flex flex-col gap-2 py-4", first && "pt-0", last && "pb-0")}>
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <Badge variant="secondary">
-            {shown.sourceLang} → {shown.targetLang}
-          </Badge>
+          <div className="flex items-center gap-2">
+            <Badge variant="secondary">
+              {shown.sourceLang} → {shown.targetLang}
+            </Badge>
+            {shown.word ? <Badge variant="outline">Слово</Badge> : null}
+          </div>
           <div className="flex items-center gap-2">
             <time
               dateTime={shown.createdAt}
@@ -515,11 +518,56 @@ function HistoryRow({
             )}
           </div>
         </div>
-        <p className="whitespace-pre-wrap text-sm leading-relaxed">{shown.translatedText}</p>
-        <p className="whitespace-pre-wrap text-sm leading-relaxed text-muted-foreground">
-          {shown.sourceText}
-        </p>
+        {shown.word ? (
+          <WordDetailsView entry={shown} word={shown.word} />
+        ) : (
+          <>
+            <p lang={shown.targetLang} className="whitespace-pre-wrap text-sm leading-relaxed">
+              {shown.translatedText}
+            </p>
+            <p
+              lang={shown.sourceLang}
+              className="whitespace-pre-wrap text-sm leading-relaxed text-muted-foreground"
+            >
+              {shown.sourceText}
+            </p>
+          </>
+        )}
       </div>
     </li>
+  );
+}
+
+function WordDetailsView({ entry, word }: { entry: HistoryEntry; word: WordDetails }) {
+  return (
+    <>
+      <p className="text-sm font-semibold">
+        <span lang={entry.sourceLang}>{entry.sourceText}</span>
+        {entry.translatedText ? (
+          <span lang={entry.targetLang} className="font-normal text-muted-foreground">
+            {" "}— {entry.translatedText}
+          </span>
+        ) : null}
+      </p>
+      <p lang={entry.sourceLang} className="text-sm leading-relaxed">{word.meaning}</p>
+      {word.examples.length > 0 ? (
+        <ul
+          lang={entry.sourceLang}
+          className="flex list-disc flex-col gap-1 pl-4 text-sm text-muted-foreground"
+        >
+          {word.examples.map((example, index) => (
+            <li key={index}>{example}</li>
+          ))}
+        </ul>
+      ) : null}
+      {word.context ? (
+        <p
+          lang={entry.sourceLang}
+          className="whitespace-pre-wrap text-sm leading-relaxed text-muted-foreground"
+        >
+          {word.context}
+        </p>
+      ) : null}
+    </>
   );
 }

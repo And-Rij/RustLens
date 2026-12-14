@@ -13,7 +13,7 @@ use tauri_plugin_opener::OpenerExt;
 
 use crate::{
     capture::MAIN_LABEL,
-    history::{self, HistoryEntry},
+    history::{self, HistoryEntry, WordDetails},
 };
 
 #[derive(Default)]
@@ -56,16 +56,100 @@ fn escape_tsv_field(value: &str) -> String {
     out
 }
 
+/// Text as an HTML field: Anki shows `<br>`, not raw line breaks, once the file allows HTML.
+fn html(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '\r' => {
+                chars.next_if_eq(&'\n');
+                out.push_str("<br>");
+            }
+            '\n' => out.push_str("<br>"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+/// Byte range of the first case-insensitive match, so the word can be bolded in its line.
+fn find_ignore_case(haystack: &str, needle: &str) -> Option<std::ops::Range<usize>> {
+    let needle: Vec<char> = needle.chars().flat_map(char::to_lowercase).collect();
+    if needle.is_empty() {
+        return None;
+    }
+    haystack.char_indices().find_map(|(start, _)| {
+        let mut want = needle.iter();
+        for (offset, ch) in haystack[start..].char_indices() {
+            for lower in ch.to_lowercase() {
+                if want.next() != Some(&lower) {
+                    return None;
+                }
+            }
+            if want.len() == 0 {
+                return Some(start..start + offset + ch.len_utf8());
+            }
+        }
+        None
+    })
+}
+
+/// Word cards: the word in its game line on the front, so it is recalled in context.
+fn word_card(entry: &HistoryEntry, word: &WordDetails) -> (String, String) {
+    let mut front = format!("<b>{}</b>", html(&entry.source_text));
+    if !word.context.is_empty() {
+        front.push_str("<br><br>");
+        match find_ignore_case(&word.context, &entry.source_text) {
+            Some(range) => {
+                let _ = write!(
+                    front,
+                    "{}<b>{}</b>{}",
+                    html(&word.context[..range.start]),
+                    html(&word.context[range.clone()]),
+                    html(&word.context[range.end..])
+                );
+            }
+            None => front.push_str(&html(&word.context)),
+        }
+    }
+    let mut back = html(&entry.translated_text);
+    let _ = write!(back, "<br><br>{}", html(&word.meaning));
+    if !word.examples.is_empty() {
+        back.push_str("<ul>");
+        for example in &word.examples {
+            let _ = write!(back, "<li>{}</li>", html(example));
+        }
+        back.push_str("</ul>");
+    }
+    (front, back)
+}
+
 pub(crate) fn format_anki_tsv(entries: &[HistoryEntry]) -> String {
-    let mut out = String::from("#separator:tab\n#html:false\n#tags column:3\n");
+    let mut out = String::from("#separator:tab\n#html:true\n#tags column:3\n");
     for entry in entries {
-        let front = escape_tsv_field(&entry.source_text);
-        let back = escape_tsv_field(&entry.translated_text);
-        let tags = escape_tsv_field(&format!(
-            "rustlens {}-{}",
-            entry.source_lang, entry.target_lang
-        ));
-        let _ = writeln!(out, "{front}\t{back}\t{tags}");
+        let languages = format!("rustlens {}-{}", entry.source_lang, entry.target_lang);
+        let (front, back, tags) = match &entry.word {
+            Some(word) => {
+                let (front, back) = word_card(entry, word);
+                (front, back, format!("{languages} word"))
+            }
+            None => (
+                html(&entry.source_text),
+                html(&entry.translated_text),
+                languages,
+            ),
+        };
+        let _ = writeln!(
+            out,
+            "{}\t{}\t{}",
+            escape_tsv_field(&front),
+            escape_tsv_field(&back),
+            escape_tsv_field(&tags)
+        );
     }
     out
 }
@@ -244,6 +328,7 @@ mod tests {
             target_lang: "uk".into(),
             created_at: "2026-11-28T10:00:00Z".into(),
             marked_for_export: true,
+            word: None,
         }
     }
 
@@ -256,21 +341,48 @@ mod tests {
 
         assert_eq!(
             tsv,
-            "#separator:tab\n#html:false\n#tags column:3\nKeep an eye on the eastern gate.\tСлідкуйте за східним входом.\trustlens en-uk\n"
+            "#separator:tab\n#html:true\n#tags column:3\nKeep an eye on the eastern gate.\tСлідкуйте за східним входом.\trustlens en-uk\n"
         );
     }
 
     #[test]
-    fn format_anki_tsv_escapes_tabs_quotes_newlines_and_leading_hash() {
+    fn format_anki_tsv_escapes_html_tabs_quotes_and_leading_hash() {
         let tsv = format_anki_tsv(&[entry(
             "#1\t\"Line 1\"\r\n<Line 2>",
-            "Рядок\t\"2\"\nПростий текст",
+            "Рядок\t\"2\"\nПростий текст & co",
         )]);
 
         assert_eq!(
             tsv,
-            "#separator:tab\n#html:false\n#tags column:3\n\"#1\t\"\"Line 1\"\"\n<Line 2>\"\t\"Рядок\t\"\"2\"\"\nПростий текст\"\trustlens en-uk\n"
+            "#separator:tab\n#html:true\n#tags column:3\n\"#1\t\"\"Line 1\"\"<br>&lt;Line 2&gt;\"\t\"Рядок\t\"\"2\"\"<br>Простий текст &amp; co\"\trustlens en-uk\n"
         );
+    }
+
+    #[test]
+    fn format_anki_tsv_puts_a_word_in_its_line_on_the_front() {
+        let mut word = entry("Wits", "кмітливість");
+        word.word = Some(WordDetails {
+            meaning: "Your ability to think <fast>.".into(),
+            examples: vec!["He lived by his wits.".into()],
+            context: "Keep your blade sharp & your wits sharper.".into(),
+        });
+
+        let tsv = format_anki_tsv(&[word]);
+
+        assert_eq!(
+            tsv.lines().nth(3).unwrap(),
+            "<b>Wits</b><br><br>Keep your blade sharp &amp; your <b>wits</b> sharper.\t\
+             кмітливість<br><br>Your ability to think &lt;fast&gt;.<ul><li>He lived by his wits.</li></ul>\t\
+             rustlens en-uk word"
+        );
+    }
+
+    #[test]
+    fn find_ignore_case_matches_whole_characters_only() {
+        assert_eq!(find_ignore_case("Über die Straße", "straße"), Some(10..17));
+        assert_eq!(find_ignore_case("ÜBER", "über"), Some(0..5));
+        assert_eq!(find_ignore_case("gate", "gates"), None);
+        assert_eq!(find_ignore_case("gate", ""), None);
     }
 
     #[test]
