@@ -279,6 +279,7 @@ export default function ModelsView({
             label={text.modelLabel}
             chosen={text.modelChosen}
             missing={text.modelMissing}
+            usesOnlyModel={role === "translation"}
             onChange={onModelChange}
           />
         ) : null}
@@ -310,6 +311,7 @@ function ModelField({
   label,
   chosen,
   missing,
+  usesOnlyModel,
   onChange,
 }: {
   models: TranslationModel[];
@@ -317,13 +319,14 @@ function ModelField({
   label: string;
   chosen: string;
   missing: string;
+  /** The translation panel falls back to a server's only model; explanations send the saved one. */
+  usesOnlyModel: boolean;
   onChange: (model: string) => void;
 }) {
   // A model saved for another engine is not offered here, so it reads as "not chosen".
-  // A single model (the built-in one) is used without asking, as in the translation panel.
   const selected = models.some(({ id }) => id === model)
     ? model
-    : models.length === 1
+    : usesOnlyModel && models.length === 1
       ? models[0].id
       : "";
 
