@@ -1,0 +1,34 @@
+# RustLens - third-party licenses
+
+RustLens is MIT-licensed. It includes the components below.
+Interface libraries (React and others) are listed in `licenses-frontend.md` next to this file;
+the Inter font (SIL OFL 1.1) and `tw-animate-css` (MIT) licenses are in their own files there.
+
+## Bundled with RustLens, not Rust crates
+
+- **PP-OCRv6 small** text detection and recognition models - (c) PaddlePaddle Authors, Apache-2.0 (full text below). Source: https://github.com/PaddlePaddle/PaddleOCR
+- **MNN** inference engine, linked into the app through `ocr-rs` - (c) Alibaba Group, Apache-2.0 (full text below). Source: https://github.com/alibaba/MNN
+
+The built-in translation model and its server are not part of the installer: RustLens downloads them
+from their original sources on request. TranslateGemma is provided under the Gemma Terms of Use
+(`NOTICE.txt` next to the model), `llama-server` is part of llama.cpp (MIT, https://github.com/ggml-org/llama.cpp).
+
+## Rust crates
+
+{{#each overview}}
+- {{{name}}} ({{count}})
+{{/each}}
+
+{{#each licenses}}
+### {{{name}}}
+
+Used by:
+{{#each used_by}}
+- {{crate.name}} {{crate.version}}{{#if crate.repository}} - {{crate.repository}}{{/if}}
+{{/each}}
+
+```
+{{{text}}}
+```
+
+{{/each}}

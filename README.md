@@ -86,4 +86,13 @@ pnpm tauri build --bundles nsis -- --locked
 - **Моделі PP-OCRv6** (входять в інсталятор) — з [PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR) у збірці [ocr-rs](https://github.com/zibo-chen/ocr-rs), Apache-2.0.
 - **llama.cpp** (завантажується з екрана «Моделі») — MIT.
 - **TranslateGemma 4B** (завантажується з екрана «Моделі») — [Умови використання Gemma](https://ai.google.dev/gemma/terms) і [Політика забороненого використання](https://ai.google.dev/gemma/prohibited_use_policy); поруч із моделлю лежить `NOTICE.txt` із цими посиланнями.
-- Бібліотеки Rust і npm — за ліцензіями, вказаними в їхніх пакетах.
+- Бібліотеки Rust і npm, рушій MNN і шрифт Inter — тексти ліцензій лежать у папці `licenses` поруч із встановленою програмою.
+
+Список бібліотек Rust (`src-tauri/THIRD-PARTY-LICENSES.md`) генерує [cargo-about](https://github.com/EmbarkStudios/cargo-about); після зміни залежностей Rust оновіть його:
+
+```sh
+cargo install cargo-about --locked --features cli
+cd src-tauri && cargo about generate about.hbs -o THIRD-PARTY-LICENSES.md
+```
+
+Список бібліотек інтерфейсу Vite створює сам під час `pnpm build` (`build.license`).
