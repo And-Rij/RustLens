@@ -10,6 +10,7 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import type { AppSettings, FragmentPreview } from "@/bindings";
 import {
   defaultSettings,
@@ -229,6 +230,7 @@ function App({ compact }: { compact: boolean }) {
         model: settings.model,
         languages: settings.languages,
       }}
+      explainer={{ engine: settings.explainer, model: settings.explainerModel }}
       onTranslationSettingsChange={(next) =>
         saveSettings({ ...settings, model: next.model, languages: next.languages })
       }
@@ -321,12 +323,31 @@ function App({ compact }: { compact: boolean }) {
           {/* Models and Settings unmount on leave: their state lives in Rust, and unmounting
               ends shortcut recording, which otherwise keeps the global hotkey paused. */}
           {screen === "models" ? (
-            <ModelsView
-              engine={settings.engine}
-              model={settings.model}
-              onChange={(engine) => saveSettings({ ...settings, engine })}
-              onModelChange={(model) => saveSettings({ ...settings, model })}
-            />
+            // Inactive panels unmount, so the two views never share element ids.
+            <Tabs defaultValue="translation" className="gap-6">
+              <TabsList>
+                <TabsTrigger value="translation">Переклад</TabsTrigger>
+                <TabsTrigger value="explanation">Пояснення</TabsTrigger>
+              </TabsList>
+              <TabsContent value="translation">
+                <ModelsView
+                  role="translation"
+                  engine={settings.engine}
+                  model={settings.model}
+                  onChange={(engine) => saveSettings({ ...settings, engine })}
+                  onModelChange={(model) => saveSettings({ ...settings, model })}
+                />
+              </TabsContent>
+              <TabsContent value="explanation">
+                <ModelsView
+                  role="explanation"
+                  engine={settings.explainer}
+                  model={settings.explainerModel}
+                  onChange={(explainer) => saveSettings({ ...settings, explainer })}
+                  onModelChange={(explainerModel) => saveSettings({ ...settings, explainerModel })}
+                />
+              </TabsContent>
+            </Tabs>
           ) : null}
           {screen === "settings" ? (
             <SettingsView settings={settings} onChange={saveSettings} />

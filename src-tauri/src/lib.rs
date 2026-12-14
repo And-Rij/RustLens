@@ -1,6 +1,7 @@
 mod builtin_model;
 mod builtin_server;
 mod capture;
+mod explanation;
 mod export;
 mod geometry;
 mod history;
@@ -33,6 +34,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
         ocr::recognize_fragment,
         translation::list_translation_models,
         translation::translate_text,
+        explanation::explain_text,
         translation::has_api_key,
         translation::set_api_key,
         builtin_model::get_builtin_status,
@@ -123,7 +125,7 @@ pub fn run() {
         .manage(export::ExportState::default())
         .manage(shortcut::ShortcutManagerState::default())
         .manage(builtin_model::BuiltinDownloadState::default())
-        .manage(builtin_server::BuiltinServer::default())
+        .manage(builtin_server::BuiltinServers::default())
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, _shortcut, event| {
@@ -153,9 +155,9 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|app, event| {
-            // Without this the model server would outlive the app and keep ~3 GB of memory.
+            // Without this the model servers would outlive the app and keep gigabytes of memory.
             if let tauri::RunEvent::Exit = event {
-                app.state::<builtin_server::BuiltinServer>().stop();
+                app.state::<builtin_server::BuiltinServers>().stop_all();
             }
         });
 }

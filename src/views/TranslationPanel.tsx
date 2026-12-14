@@ -1,5 +1,5 @@
 import { startTransition, useActionState, useEffect, useRef, useState, type ReactNode } from "react";
-import { Bookmark, BookmarkCheck } from "lucide-react";
+import { Bookmark, BookmarkCheck, Lightbulb } from "lucide-react";
 import {
   errorMessage,
   listTranslationModels,
@@ -18,6 +18,12 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
 import { useTauriEvent } from "@/hooks/use-tauri-event";
+import ExplanationView, {
+  runExplanation,
+  sameExplanationTarget,
+  type ExplainerSettings,
+  type ExplanationRequest,
+} from "@/views/ExplanationView";
 import ModelPicker from "@/views/ModelPicker";
 
 type Models =
@@ -99,23 +105,30 @@ const languageOptions = [
 export default function TranslationPanel({
   children,
   text,
+  selection = "",
   edited,
   compact,
   settingsReady,
   settings,
+  explainer,
   onSettingsChange,
 }: {
   children: ReactNode;
   text: string;
+  /** Text selected in `children`; an explanation covers just it. */
+  selection?: string;
   edited: boolean;
   compact: boolean;
   settingsReady: boolean;
   settings: TranslationSettings;
+  /** Without it there is no "Пояснити" button, as on the welcome screen. */
+  explainer?: ExplainerSettings;
   onSettingsChange: (settings: TranslationSettings) => void;
 }) {
   const [models, setModels] = useState<Models>({ status: "loading" });
   const [revision, setRevision] = useState(0);
   const [translation, translate, translating] = useActionState(runTranslation, { status: "idle" });
+  const [explanation, explain, explaining] = useActionState(runExplanation, { status: "idle" });
   const [exportMark, setExportMark] = useState<ExportMark | null>(null);
   const autoTranslated = useRef(false);
 
@@ -168,6 +181,23 @@ export default function TranslationPanel({
 
   function startTranslation() {
     if (canTranslate) startTransition(() => translate(request));
+  }
+
+  const selected = selection.trim();
+  const explanationRequest: ExplanationRequest | null = explainer
+    ? { ...explainer, text: source, selection: selected || null, languages }
+    : null;
+  const currentExplanation =
+    explanation.status !== "idle" &&
+    explanationRequest &&
+    sameExplanationTarget(explanation.request, explanationRequest)
+      ? explanation
+      : null;
+
+  function startExplanation() {
+    if (explanationRequest && source !== "" && !sameLanguage) {
+      startTransition(() => explain(explanationRequest));
+    }
   }
 
   useTauriEvent(
@@ -250,6 +280,13 @@ export default function TranslationPanel({
           ) : null}
         </div>
       ) : null}
+      {explainer ? (
+        <ExplanationView
+          state={currentExplanation}
+          pending={explaining}
+          builtin={explainer.engine.kind === "builtinGpu" || explainer.engine.kind === "builtinCpu"}
+        />
+      ) : null}
     </>
   );
 
@@ -322,6 +359,17 @@ export default function TranslationPanel({
         <Button type="button" disabled={!canTranslate || translating} onClick={startTranslation}>
           Перекласти
         </Button>
+        {explainer ? (
+          <Button
+            type="button"
+            variant="outline"
+            disabled={source === "" || sameLanguage || explaining}
+            onClick={startExplanation}
+          >
+            <Lightbulb data-icon="inline-start" aria-hidden="true" />
+            {selected ? "Пояснити виділене" : "Пояснити"}
+          </Button>
+        ) : null}
         <Button
           type="button"
           variant="outline"
@@ -334,6 +382,11 @@ export default function TranslationPanel({
           Оновити список моделей
         </Button>
       </div>
+      {explainer && !selected ? (
+        <p className="text-xs text-muted-foreground">
+          Виділіть слово чи фразу в тексті, щоб пояснити саме їх.
+        </p>
+      ) : null}
       {compact ? null : feedback}
     </section>
   );

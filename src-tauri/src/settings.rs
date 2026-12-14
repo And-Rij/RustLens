@@ -10,7 +10,8 @@ use tauri::{
 use tauri_plugin_store::StoreExt;
 
 use crate::{
-    builtin_server::{self, BuiltinServer, Device},
+    builtin_model::BuiltinModel,
+    builtin_server::{self, BuiltinServers, Device},
     capture, overlay, result_window, shortcut,
     translation::{TranslationEngine, TranslationLanguages},
 };
@@ -50,6 +51,10 @@ pub struct AppSettings {
     pub engine: TranslationEngine,
     /// The welcome screen was finished; until then the main window shows it instead of the app.
     pub onboarded: bool,
+    /// Engine for word explanations; separate because TranslateGemma can only translate.
+    pub explainer: TranslationEngine,
+    /// Ignored by the built-in engine, which serves one model.
+    pub explainer_model: String,
 }
 
 impl Default for AppSettings {
@@ -61,6 +66,8 @@ impl Default for AppSettings {
             shortcut: shortcut::DEFAULT_SHORTCUT.to_string(),
             engine: TranslationEngine::default(),
             onboarded: false,
+            explainer: TranslationEngine::default(),
+            explainer_model: String::new(),
         }
     }
 }
@@ -97,9 +104,12 @@ impl SettingsState {
 
 fn normalize(mut settings: AppSettings) -> AppSettings {
     settings.model = settings.model.trim().to_string();
+    settings.explainer_model = settings.explainer_model.trim().to_string();
     settings.shortcut = settings.shortcut.trim().to_string();
-    settings.engine.custom_url = settings.engine.custom_url.trim().to_string();
-    settings.engine.extra_params = settings.engine.extra_params.trim().to_string();
+    for engine in [&mut settings.engine, &mut settings.explainer] {
+        engine.custom_url = engine.custom_url.trim().to_string();
+        engine.extra_params = engine.extra_params.trim().to_string();
+    }
     if settings.shortcut.is_empty() {
         settings.shortcut = shortcut::DEFAULT_SHORTCUT.to_string();
     }
@@ -200,6 +210,7 @@ pub async fn update_settings(
     let _update = state.update.lock().await;
     let mut normalized = normalize(settings);
     normalized.engine.extra_params()?;
+    normalized.explainer.extra_params()?;
     let previous = state.current()?;
     if normalized.shortcut != previous.shortcut || !shortcut::is_registered(&app) {
         normalized.shortcut = shortcut::rebind(&app, &normalized.shortcut)?;
@@ -237,17 +248,28 @@ pub async fn update_settings(
 
     state.replace(normalized.clone())?;
     apply_theme(&app, normalized.theme);
-    // Free the built-in model's memory as soon as another engine is chosen; warm it when it is chosen.
-    let device = Device::of(normalized.engine.kind);
-    if device.is_some() {
-        // A GPU start still in progress would make the CPU start wait behind it.
-        if device != Device::of(previous.engine.kind) {
-            app.state::<BuiltinServer>().stop();
+    // Free a built-in model's memory as soon as another engine or device is chosen; a GPU start
+    // still in progress would also make the CPU start wait behind it.
+    let servers = app.state::<BuiltinServers>();
+    for (model, previous, next) in [
+        (
+            BuiltinModel::Translation,
+            previous.engine.kind,
+            normalized.engine.kind,
+        ),
+        (
+            BuiltinModel::Explanation,
+            previous.explainer.kind,
+            normalized.explainer.kind,
+        ),
+    ] {
+        let device = Device::of(next);
+        if device.is_none() || device != Device::of(previous) {
+            servers.get(model).stop();
         }
-        builtin_server::prewarm(&app, normalized.engine.kind);
-    } else {
-        app.state::<BuiltinServer>().stop();
     }
+    // Only translation is warmed up: explanations are occasional, so their server starts on use.
+    builtin_server::prewarm(&app, normalized.engine.kind);
 
     let _ = app.emit_to(capture::MAIN_LABEL, SETTINGS_UPDATED_EVENT, &normalized);
     let _ = app.emit_to(result_window::LABEL, SETTINGS_UPDATED_EVENT, &normalized);
@@ -312,6 +334,12 @@ mod tests {
         assert_eq!(parsed.engine.kind, crate::translation::EngineKind::Custom);
         assert_eq!(parsed.engine.custom_url, "http://127.0.0.1:8080/v1");
         assert_eq!(parsed.engine.extra_params, "");
+        // Saved before explanations existed: they get their own default engine.
+        assert_eq!(
+            parsed.explainer.kind,
+            crate::translation::EngineKind::BuiltinGpu
+        );
+        assert_eq!(parsed.explainer_model, "");
     }
 
     #[test]
@@ -326,9 +354,16 @@ mod tests {
             shortcut: "  ".into(),
             engine: TranslationEngine::default(),
             onboarded: true,
+            explainer: TranslationEngine {
+                custom_url: " http://127.0.0.1:8080/v1 ".into(),
+                ..TranslationEngine::default()
+            },
+            explainer_model: " gemma ".into(),
         });
 
         assert_eq!(normalized.model, "translategemma-4b");
+        assert_eq!(normalized.explainer_model, "gemma");
+        assert_eq!(normalized.explainer.custom_url, "http://127.0.0.1:8080/v1");
         assert_eq!(normalized.languages.source, LanguageCode::Pl);
         assert_eq!(normalized.languages.target, LanguageCode::De);
         assert_eq!(normalized.theme, ThemeMode::Light);

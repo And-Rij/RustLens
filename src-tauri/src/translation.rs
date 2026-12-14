@@ -7,7 +7,8 @@ use serde_json::{Map, Value, json};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow, async_runtime::spawn_blocking};
 
 use crate::{
-    builtin_server::{BuiltinServer, Device},
+    builtin_model::BuiltinModel,
+    builtin_server::{BuiltinServers, Device},
     capture::MAIN_LABEL,
     history, result_window,
 };
@@ -32,7 +33,7 @@ pub enum EngineKind {
 
 impl EngineKind {
     /// Keyring account of a cloud provider; `None` for local servers, which take no key.
-    fn key_account(self) -> Option<&'static str> {
+    pub(crate) fn key_account(self) -> Option<&'static str> {
         match self {
             Self::OpenAi => Some("openai"),
             Self::Gemini => Some("gemini"),
@@ -68,7 +69,7 @@ impl TranslationEngine {
             EngineKind::LlamaApp => "Llama App",
             EngineKind::Ollama => "Ollama",
             EngineKind::LmStudio => "LM Studio",
-            EngineKind::Custom => "сервером перекладу",
+            EngineKind::Custom => "власним сервером",
             EngineKind::OpenAi => "OpenAI",
             EngineKind::Gemini => "Gemini",
             EngineKind::OpenRouter => "OpenRouter",
@@ -77,10 +78,20 @@ impl TranslationEngine {
         }
     }
 
-    /// The built-in engine has no fixed address: its server is started (and warmed up) on demand.
-    async fn base_url(&self, app: &AppHandle) -> Result<String, String> {
+    /// The built-in engine has no fixed address: the server of `builtin` is started (and warmed
+    /// up) on demand.
+    pub(crate) async fn base_url(
+        &self,
+        app: &AppHandle,
+        builtin: BuiltinModel,
+    ) -> Result<String, String> {
         match Device::of(self.kind) {
-            Some(device) => app.state::<BuiltinServer>().ensure(app, device).await,
+            Some(device) => {
+                app.state::<BuiltinServers>()
+                    .get(builtin)
+                    .ensure(app, device)
+                    .await
+            }
             None => self.api_base(),
         }
     }
@@ -182,6 +193,11 @@ impl LanguageCode {
         self.prompt_parts().1
     }
 
+    /// English name, as models are prompted in English.
+    pub(crate) fn name(self) -> &'static str {
+        self.prompt_parts().0
+    }
+
     fn prompt_parts(self) -> (&'static str, &'static str) {
         match self {
             Self::En => ("English", "en"),
@@ -208,13 +224,18 @@ impl Default for TranslationLanguages {
 }
 
 impl TranslationLanguages {
-    fn prompt(self, text: &str) -> Result<String, String> {
+    pub(crate) fn validate(self) -> Result<(), String> {
         if self.source == LanguageCode::Uk {
             return Err("Поточна модель OCR не підтримує українську як мову оригіналу.".into());
         }
         if self.source == self.target {
             return Err("Виберіть різні мови оригіналу й перекладу.".into());
         }
+        Ok(())
+    }
+
+    fn prompt(self, text: &str) -> Result<String, String> {
+        self.validate()?;
         let (source, source_code) = self.source.prompt_parts();
         let (target, target_code) = self.target.prompt_parts();
         Ok(format!(
@@ -223,6 +244,7 @@ impl TranslationLanguages {
     }
 }
 
+/// The one HTTP client for chat servers: translations and explanations.
 pub(crate) struct TranslationClient(Client);
 
 impl TranslationClient {
@@ -260,19 +282,19 @@ pub(crate) struct TranslationModel {
 }
 
 #[derive(Deserialize)]
-struct Completion {
-    choices: Vec<Choice>,
+pub(crate) struct Completion {
+    pub(crate) choices: Vec<Choice>,
 }
 
 #[derive(Deserialize)]
-struct Choice {
-    finish_reason: Option<String>,
-    message: Message,
+pub(crate) struct Choice {
+    pub(crate) finish_reason: Option<String>,
+    pub(crate) message: Message,
 }
 
 #[derive(Deserialize)]
-struct Message {
-    content: Option<String>,
+pub(crate) struct Message {
+    pub(crate) content: Option<String>,
 }
 
 impl Completion {
@@ -296,7 +318,7 @@ impl Completion {
 
 fn request_error(engine: &TranslationEngine, error: reqwest::Error) -> String {
     let name = engine.name();
-    log::error!("Translation request to {name} failed: {error}");
+    log::error!("Request to {name} failed: {error}");
     if error.is_connect() && Device::of(engine.kind).is_some() {
         "Вбудована модель не відповідає. Перевірте її на екрані «Моделі».".into()
     } else if error.is_connect() && engine.kind.key_account().is_some() {
@@ -304,15 +326,19 @@ fn request_error(engine: &TranslationEngine, error: reqwest::Error) -> String {
     } else if error.is_connect() {
         format!("Не вдалося з’єднатися з {name}. Перевірте, чи сервер запущено.")
     } else if error.is_timeout() {
-        "Сервер перекладу не відповів вчасно. Зачекайте, поки модель завантажиться, і повторіть."
+        "Сервер моделі не відповів вчасно. Зачекайте, поки модель завантажиться, і повторіть."
             .into()
     } else {
-        "Сервер перекладу не зміг виконати запит. Перевірте адресу й стан моделі.".into()
+        "Сервер моделі не зміг виконати запит. Перевірте адресу й стан моделі.".into()
     }
 }
 
 fn status_error(engine: &TranslationEngine, status: StatusCode) -> String {
-    let name = engine.name();
+    // `name` of these engines is in the instrumental case, which does not fit a subject.
+    let name = match engine.kind {
+        EngineKind::Custom | EngineKind::BuiltinGpu | EngineKind::BuiltinCpu => "Сервер моделі",
+        _ => engine.name(),
+    };
     match status {
         StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
             format!("{name} не прийняв ключ API. Додайте або перевірте ключ на екрані «Моделі».")
@@ -323,7 +349,7 @@ fn status_error(engine: &TranslationEngine, status: StatusCode) -> String {
         StatusCode::BAD_REQUEST | StatusCode::NOT_FOUND | StatusCode::UNPROCESSABLE_ENTITY => {
             format!("{name} відхилив запит. Перевірте модель і додаткові параметри.")
         }
-        _ => "Сервер перекладу не зміг виконати запит. Перевірте адресу й стан моделі.".into(),
+        _ => "Сервер моделі не зміг виконати запит. Перевірте адресу й стан моделі.".into(),
     }
 }
 
@@ -471,7 +497,9 @@ pub(crate) async fn list_translation_models(
         .0
         .get(format!(
             "{}/models",
-            engine.base_url(window.app_handle()).await?
+            engine
+                .base_url(window.app_handle(), BuiltinModel::Translation)
+                .await?
         ))
         .timeout(Duration::from_secs(10));
     let response: Models = send_json(&engine, request, false).await?;
@@ -514,7 +542,9 @@ pub(crate) async fn translate_text(
         return Err("Переклад недоступний у цьому вікні.".into());
     }
     let source = text.trim().to_owned();
-    let base = engine.base_url(window.app_handle()).await?;
+    let base = engine
+        .base_url(window.app_handle(), BuiltinModel::Translation)
+        .await?;
     let translated = client
         .translate(&engine, &base, &model, &source, languages)
         .await?;
@@ -544,6 +574,17 @@ pub(crate) async fn translate_text(
 }
 
 impl TranslationClient {
+    /// A cloud request without a stored key is not sent (see `send_json`).
+    pub(crate) async fn chat(
+        &self,
+        engine: &TranslationEngine,
+        base: &str,
+        body: &Value,
+    ) -> Result<Completion, String> {
+        let request = self.0.post(format!("{base}/chat/completions")).json(body);
+        send_json(engine, request, true).await
+    }
+
     async fn translate(
         &self,
         engine: &TranslationEngine,
@@ -556,13 +597,8 @@ impl TranslationClient {
         if text.is_empty() || model.trim().is_empty() {
             return Err("Виберіть модель і введіть текст для перекладу.".into());
         }
-        let request = self
-            .0
-            .post(format!("{base}/chat/completions"))
-            .json(&engine.request_body(model, text, languages)?);
-        send_json::<Completion>(engine, request, true)
-            .await?
-            .into_translation()
+        let body = engine.request_body(model, text, languages)?;
+        self.chat(engine, base, &body).await?.into_translation()
     }
 }
 

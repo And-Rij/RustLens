@@ -17,17 +17,18 @@ export const commands = {
 	recognizeFragment: (id: number) => typedError<string, string>(__TAURI_INVOKE("recognize_fragment", { id })),
 	listTranslationModels: (engine: TranslationEngine) => typedError<TranslationModel[], string>(__TAURI_INVOKE("list_translation_models", { engine })),
 	translateText: (engine: TranslationEngine, model: string, text: string, languages: TranslationLanguages) => typedError<TranslationResult, string>(__TAURI_INVOKE("translate_text", { engine, model, text, languages })),
+	explainText: (engine: TranslationEngine, model: string, text: string, selection: string | null, languages: TranslationLanguages) => typedError<Explanation, string>(__TAURI_INVOKE("explain_text", { engine, model, text, selection, languages })),
 	hasApiKey: (kind: EngineKind) => typedError<boolean, string>(__TAURI_INVOKE("has_api_key", { kind })),
 	/**
 	 *  Stores the key in the OS credential store; an empty key deletes it.
 	 *  The key never travels back to the webview.
 	 */
 	setApiKey: (kind: EngineKind, key: string) => typedError<null, string>(__TAURI_INVOKE("set_api_key", { kind, key })),
-	getBuiltinStatus: () => __TAURI_INVOKE<BuiltinStatus>("get_builtin_status"),
+	getBuiltinStatus: (model: BuiltinModel) => __TAURI_INVOKE<BuiltinStatus>("get_builtin_status", { model }),
 	/**  Starts or resumes the download in the background; progress arrives as `builtin-model-progress`. */
-	downloadBuiltinModel: () => typedError<BuiltinStatus, string>(__TAURI_INVOKE("download_builtin_model")),
+	downloadBuiltinModel: (model: BuiltinModel) => typedError<BuiltinStatus, string>(__TAURI_INVOKE("download_builtin_model", { model })),
 	cancelBuiltinDownload: () => typedError<null, string>(__TAURI_INVOKE("cancel_builtin_download")),
-	deleteBuiltinModel: () => typedError<BuiltinStatus, string>(__TAURI_INVOKE("delete_builtin_model")),
+	deleteBuiltinModel: (model: BuiltinModel) => typedError<BuiltinStatus, string>(__TAURI_INVOKE("delete_builtin_model", { model })),
 	openGemmaTerms: () => typedError<null, string>(__TAURI_INVOKE("open_gemma_terms")),
 	listHistory: (query: string | null, exportOnly: boolean | null, limit: number | null) => typedError<HistoryPage, string>(__TAURI_INVOKE("list_history", { query, exportOnly, limit })),
 	setHistoryExportMark: (id: number, marked: boolean) => typedError<HistoryEntry, string>(__TAURI_INVOKE("set_history_export_mark", { id, marked })),
@@ -48,12 +49,23 @@ export type AppSettings = {
 	engine: TranslationEngine,
 	/**  The welcome screen was finished; until then the main window shows it instead of the app. */
 	onboarded: boolean,
+	/**  Engine for word explanations; separate because TranslateGemma can only translate. */
+	explainer: TranslationEngine,
+	/**  Ignored by the built-in engine, which serves one model. */
+	explainerModel: string,
 };
+
+/**  What a built-in model is for; each has its own file and server, the runtime is shared. */
+export type BuiltinModel = "translation" | "explanation";
 
 export type BuiltinState = "unsupported" | "missing" | "downloading" | "verifying" | "ready";
 
-/**  Sizes are in decimal megabytes: specta refuses `u64` and turns `f64` into `number | null`. */
+/**
+ *  Sizes are in decimal megabytes: specta refuses `u64` and turns `f64` into `number | null`.
+ *  The runtime counts toward a model's size only while it still has to be downloaded.
+ */
 export type BuiltinStatus = {
+	model: BuiltinModel,
 	state: BuiltinState,
 	downloadedMb: number,
 	totalMb: number,
@@ -66,6 +78,17 @@ export type EngineKind = "llamaApp" | "ollama" | "lmStudio" | "custom" | "openAi
  *  on its download card instead of a connection error.
  */
 "builtinGpu" | "builtinCpu";
+
+export type Explanation = {
+	items: ExplanationItem[],
+};
+
+export type ExplanationItem = {
+	phrase: string,
+	meaning: string,
+	translation: string,
+	examples: string[],
+};
 
 export type ExportResult = {
 	count: number,

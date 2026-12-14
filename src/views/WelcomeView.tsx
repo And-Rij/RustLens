@@ -57,6 +57,7 @@ export default function WelcomeView({
 
       {step === 1 ? (
         <ModelsView
+          role="translation"
           engine={settings.engine}
           model={settings.model}
           advanced={false}

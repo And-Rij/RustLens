@@ -1,5 +1,6 @@
-//! Downloads the built-in TranslateGemma model and the llama.cpp runtime that serves it.
-//! Both are pinned by URL and SHA-256: a file that does not match is never used.
+//! Downloads the built-in models (TranslateGemma for translation, Gemma 4 for explanations)
+//! and the llama.cpp runtime they share. All are pinned by URL and SHA-256: a file that does not
+//! match is never used.
 
 use std::{
     fs::{self, File},
@@ -15,12 +16,12 @@ use std::{
 use tauri_plugin_log::log;
 
 use reqwest::{Client, StatusCode, header::RANGE};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow, async_runtime::spawn_blocking};
 use tauri_plugin_opener::OpenerExt;
 
-use crate::{builtin_server::BuiltinServer, capture::MAIN_LABEL};
+use crate::{builtin_server::BuiltinServers, capture::MAIN_LABEL};
 
 struct Asset {
     url: &'static str,
@@ -29,11 +30,47 @@ struct Asset {
     sha256: &'static str,
 }
 
-const MODEL: Asset = Asset {
+/// What a built-in model is for; each has its own file and server, the runtime is shared.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub enum BuiltinModel {
+    Translation,
+    Explanation,
+}
+
+impl BuiltinModel {
+    const ALL: [Self; 2] = [Self::Translation, Self::Explanation];
+
+    fn asset(self) -> &'static Asset {
+        match self {
+            Self::Translation => &TRANSLATION_MODEL,
+            Self::Explanation => &EXPLANATION_MODEL,
+        }
+    }
+
+    /// The model name the server answers to.
+    pub(crate) fn alias(self) -> &'static str {
+        match self {
+            Self::Translation => "translategemma-4b",
+            Self::Explanation => "gemma-4-e4b",
+        }
+    }
+}
+
+const TRANSLATION_MODEL: Asset = Asset {
     url: "https://huggingface.co/mradermacher/translategemma-4b-it-GGUF/resolve/d37868f759d2f817a43d28dd80cf9f982ffa62fd/translategemma-4b-it.Q4_K_M.gguf",
     file: "translategemma-4b-it.Q4_K_M.gguf",
     size: 2_489_909_760,
     sha256: "81200d03e843d2ec1ece6eeafe7d13cb6e5211e1fcd336ade55790b683a08330",
+};
+
+/// Google's quantization-aware Q4_0 build (Apache 2.0): close to full quality in a 5 GB file (~3 GB of VRAM). Chosen over
+/// Qwen3.5 4B/9B in a side-by-side test on game lines (2026-12-14).
+const EXPLANATION_MODEL: Asset = Asset {
+    url: "https://huggingface.co/google/gemma-4-E4B-it-qat-q4_0-gguf/resolve/4b4a2c1d584be7264f87aac328a1bc739ce81b6c/gemma-4-E4B_q4_0-it.gguf",
+    file: "gemma-4-E4B_q4_0-it.gguf",
+    size: 5_154_941_280,
+    sha256: "676c35070db6dbe52f93e9c864ee0fba4eddea94b9c875d9cb10daff453fbaee",
 };
 
 /// Vulkan builds also ship the CPU backends, so one runtime serves both device modes.
@@ -68,6 +105,8 @@ const RUNTIME: Option<Asset> = None;
 const RUNTIME_DIR: &str = "llama-b13046";
 const PROGRESS_EVENT: &str = "builtin-model-progress";
 const GEMMA_TERMS_URL: &str = "https://ai.google.dev/gemma/terms";
+const NOTICE_FILE: &str = "NOTICE.txt";
+/// Only TranslateGemma needs it: Gemma 4 is Apache 2.0, not under the Gemma Terms of Use.
 const NOTICE: &str = "TranslateGemma 4B is provided under and subject to the Gemma Terms of Use \
 found at https://ai.google.dev/gemma/terms and the Gemma Prohibited Use Policy at \
 https://ai.google.dev/gemma/prohibited_use_policy.\n\
@@ -85,9 +124,11 @@ pub enum BuiltinState {
 }
 
 /// Sizes are in decimal megabytes: specta refuses `u64` and turns `f64` into `number | null`.
+/// The runtime counts toward a model's size only while it still has to be downloaded.
 #[derive(Debug, Clone, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct BuiltinStatus {
+    model: BuiltinModel,
     state: BuiltinState,
     downloaded_mb: u32,
     total_mb: u32,
@@ -99,16 +140,38 @@ fn megabytes(bytes: u64) -> u32 {
 }
 
 struct Job {
+    model: BuiltinModel,
+    // Fixed at the start: the runtime leaves the remaining size once it is unpacked.
+    total: u64,
     cancel: AtomicBool,
     downloaded: AtomicU64,
     verifying: AtomicBool,
 }
 
+impl Job {
+    fn status(&self) -> BuiltinStatus {
+        let state = if self.verifying.load(Ordering::Relaxed) {
+            BuiltinState::Verifying
+        } else {
+            BuiltinState::Downloading
+        };
+        BuiltinStatus {
+            model: self.model,
+            state,
+            downloaded_mb: megabytes(self.downloaded.load(Ordering::Relaxed)),
+            total_mb: megabytes(self.total),
+            error: None,
+        }
+    }
+}
+
+/// One download at a time: both models need the shared runtime, and two jobs would write the
+/// same archive.
 #[derive(Default)]
 pub struct BuiltinDownloadState {
     active: Mutex<Option<Arc<Job>>>,
     // Kept so a failure is still explained when the Models screen was not open at the time.
-    last_error: Mutex<Option<String>>,
+    last_error: Mutex<Option<(BuiltinModel, String)>>,
 }
 
 impl BuiltinDownloadState {
@@ -116,15 +179,31 @@ impl BuiltinDownloadState {
         self.active.lock().ok().and_then(|job| job.clone())
     }
 
-    fn set_last_error(&self, error: Option<String>) {
+    fn set_last_error(&self, error: Option<(BuiltinModel, String)>) {
         if let Ok(mut last) = self.last_error.lock() {
             *last = error;
         }
     }
+
+    fn last_error(&self, model: BuiltinModel) -> Option<String> {
+        let last = self.last_error.lock().ok()?;
+        last.as_ref()
+            .filter(|(failed, _)| *failed == model)
+            .map(|(_, error)| error.clone())
+    }
 }
 
-fn total_size() -> u64 {
-    MODEL.size + RUNTIME.as_ref().map_or(0, |runtime| runtime.size)
+fn runtime_installed(root: &Path) -> bool {
+    find_server(&root.join(RUNTIME_DIR)).is_some()
+}
+
+/// Bytes still to fetch when nothing is on disk yet.
+fn total_size(root: &Path, model: BuiltinModel) -> u64 {
+    let runtime = match &RUNTIME {
+        Some(runtime) if !runtime_installed(root) => runtime.size,
+        _ => 0,
+    };
+    model.asset().size + runtime
 }
 
 fn root(app: &AppHandle) -> Result<PathBuf, String> {
@@ -137,8 +216,8 @@ fn root(app: &AppHandle) -> Result<PathBuf, String> {
         })
 }
 
-fn model_path(root: &Path) -> PathBuf {
-    root.join(MODEL.file)
+fn model_path(root: &Path, model: BuiltinModel) -> PathBuf {
+    root.join(model.asset().file)
 }
 
 fn partial(path: &Path) -> PathBuf {
@@ -166,61 +245,64 @@ fn find_server(dir: &Path) -> Option<PathBuf> {
     None
 }
 
-/// Paths of a fully downloaded and verified installation, if there is one.
-pub(crate) fn installed(app: &AppHandle) -> Option<(PathBuf, PathBuf)> {
+/// Paths of the server and a fully downloaded and verified model, if both are there.
+pub(crate) fn installed(app: &AppHandle, model: BuiltinModel) -> Option<(PathBuf, PathBuf)> {
     let root = root(app).ok()?;
-    let model = model_path(&root);
+    let path = model_path(&root, model);
     let server = find_server(&root.join(RUNTIME_DIR))?;
-    model.is_file().then_some((server, model))
+    path.is_file().then_some((server, path))
 }
 
 fn file_len(path: &Path) -> u64 {
     fs::metadata(path).map_or(0, |metadata| metadata.len())
 }
 
-/// Bytes already on disk, counting finished parts in full and partial files as far as they go.
-fn bytes_on_disk(root: &Path) -> u64 {
-    let model = model_path(root);
-    let model_bytes = if model.is_file() {
-        MODEL.size
+/// Bytes of `total_size` already on disk: finished files in full, partial ones as far as they go.
+fn bytes_on_disk(root: &Path, model: BuiltinModel) -> u64 {
+    let asset = model.asset();
+    let path = model_path(root, model);
+    let model_bytes = if path.is_file() {
+        asset.size
     } else {
-        file_len(&partial(&model)).min(MODEL.size)
+        file_len(&partial(&path)).min(asset.size)
     };
-    let runtime_bytes = RUNTIME.as_ref().map_or(0, |runtime| {
-        if find_server(&root.join(RUNTIME_DIR)).is_some() {
-            runtime.size
-        } else {
+    let runtime_bytes = match &RUNTIME {
+        Some(runtime) if !runtime_installed(root) => {
             file_len(&partial(&root.join(runtime.file))).min(runtime.size)
         }
-    });
+        _ => 0,
+    };
     model_bytes + runtime_bytes
 }
 
-fn current_status(app: &AppHandle, state: &BuiltinDownloadState) -> BuiltinStatus {
-    let status = |state, downloaded: u64| BuiltinStatus {
+fn current_status(
+    app: &AppHandle,
+    state: &BuiltinDownloadState,
+    model: BuiltinModel,
+) -> BuiltinStatus {
+    let status = |state, downloaded: u64, total: u64| BuiltinStatus {
+        model,
         state,
         downloaded_mb: megabytes(downloaded),
-        total_mb: megabytes(total_size()),
+        total_mb: megabytes(total),
         error: None,
     };
     if RUNTIME.is_none() {
-        return status(BuiltinState::Unsupported, 0);
+        return status(BuiltinState::Unsupported, 0, 0);
     }
-    if let Some(job) = state.active() {
-        let stage = if job.verifying.load(Ordering::Relaxed) {
-            BuiltinState::Verifying
-        } else {
-            BuiltinState::Downloading
-        };
-        return status(stage, job.downloaded.load(Ordering::Relaxed));
+    if let Some(job) = state.active().filter(|job| job.model == model) {
+        return job.status();
     }
-    if installed(app).is_some() {
-        return status(BuiltinState::Ready, total_size());
+    let size = model.asset().size;
+    if installed(app, model).is_some() {
+        return status(BuiltinState::Ready, size, size);
     }
-    let downloaded = root(app).map_or(0, |root| bytes_on_disk(&root));
+    let (downloaded, total) = root(app).map_or((0, size), |root| {
+        (bytes_on_disk(&root, model), total_size(&root, model))
+    });
     BuiltinStatus {
-        error: state.last_error.lock().ok().and_then(|error| error.clone()),
-        ..status(BuiltinState::Missing, downloaded)
+        error: state.last_error(model),
+        ..status(BuiltinState::Missing, downloaded, total)
     }
 }
 
@@ -237,8 +319,9 @@ fn require_main(window: &WebviewWindow) -> Result<(), String> {
 pub(crate) fn get_builtin_status(
     app: AppHandle,
     state: State<'_, BuiltinDownloadState>,
+    model: BuiltinModel,
 ) -> BuiltinStatus {
-    current_status(&app, &state)
+    current_status(&app, &state, model)
 }
 
 /// Starts or resumes the download in the background; progress arrives as `builtin-model-progress`.
@@ -247,6 +330,7 @@ pub(crate) fn get_builtin_status(
 pub(crate) fn download_builtin_model(
     window: WebviewWindow,
     state: State<'_, BuiltinDownloadState>,
+    model: BuiltinModel,
 ) -> Result<BuiltinStatus, String> {
     require_main(&window)?;
     let app = window.app_handle().clone();
@@ -254,37 +338,42 @@ pub(crate) fn download_builtin_model(
         return Err("Вбудована модель недоступна на цій платформі.".into());
     };
     let root = root(&app)?;
-    {
-        state.set_last_error(None);
+    let job = {
         let mut active = state
             .active
             .lock()
             .map_err(|_| "Стан завантаження недоступний.".to_string())?;
-        if active.is_some() {
-            return Err("Модель уже завантажується.".into());
+        if let Some(job) = active.as_ref() {
+            return Err(if job.model == model {
+                "Модель уже завантажується.".into()
+            } else {
+                "Зачекайте, поки завершиться інше завантаження.".into()
+            });
         }
-        *active = Some(Arc::new(Job {
+        let job = Arc::new(Job {
+            model,
+            total: total_size(&root, model),
             cancel: AtomicBool::new(false),
-            downloaded: AtomicU64::new(bytes_on_disk(&root)),
+            downloaded: AtomicU64::new(bytes_on_disk(&root, model)),
             verifying: AtomicBool::new(false),
-        }));
-    }
-    let status = current_status(&app, &state);
+        });
+        *active = Some(job.clone());
+        job
+    };
+    state.set_last_error(None);
+    let status = job.status();
 
     tauri::async_runtime::spawn(async move {
-        let downloads = app.state::<BuiltinDownloadState>();
-        let Some(job) = downloads.active() else {
-            return;
-        };
         let result = install(&app, &root, runtime, &job).await;
+        let downloads = app.state::<BuiltinDownloadState>();
         if let Ok(mut active) = downloads.active.lock() {
             *active = None;
         }
         // A cancel the user asked for is not an error: the card already offers "Продовжити".
         if !job.cancel.load(Ordering::Relaxed) {
-            downloads.set_last_error(result.err());
+            downloads.set_last_error(result.err().map(|error| (model, error)));
         }
-        let status = current_status(&app, &downloads);
+        let status = current_status(&app, &downloads, model);
         let _ = app.emit_to(MAIN_LABEL, PROGRESS_EVENT, &status);
     });
 
@@ -309,28 +398,60 @@ pub(crate) fn cancel_builtin_download(
 pub(crate) async fn delete_builtin_model(
     window: WebviewWindow,
     state: State<'_, BuiltinDownloadState>,
-    server: State<'_, BuiltinServer>,
+    servers: State<'_, BuiltinServers>,
+    model: BuiltinModel,
 ) -> Result<BuiltinStatus, String> {
     require_main(&window)?;
-    if state.active().is_some() {
-        return Err("Спершу скасуйте завантаження.".into());
+    // Also while the other model downloads: deleting the last model removes the whole folder,
+    // the runtime archive being downloaded included.
+    if let Some(job) = state.active() {
+        return Err(if job.model == model {
+            "Спершу скасуйте завантаження.".into()
+        } else {
+            "Зачекайте, поки завершиться інше завантаження.".into()
+        });
     }
     let app = window.app_handle().clone();
-    server.stop();
+    servers.get(model).stop();
     state.set_last_error(None);
     let root = root(&app)?;
-    spawn_blocking(move || match fs::remove_dir_all(&root) {
+    spawn_blocking(move || remove_model(&root, model))
+        .await
+        .map_err(|error| error.to_string())
+        .and_then(|result| result.map_err(|error| error.to_string()))
+        .map_err(|error| {
+            log::error!("Could not delete the built-in model: {error}");
+            "Не вдалося видалити файли моделі. Закрийте програми, що можуть їх використовувати, і повторіть.".to_string()
+        })?;
+    Ok(current_status(&app, &state, model))
+}
+
+fn remove_file_if_present(path: &Path) -> std::io::Result<()> {
+    match fs::remove_file(path) {
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
         _ => Ok(()),
-    })
-    .await
-    .map_err(|error| error.to_string())
-    .and_then(|result| result.map_err(|error| error.to_string()))
-    .map_err(|error| {
-        log::error!("Could not delete the built-in model: {error}");
-        "Не вдалося видалити файли моделі. Закрийте програми, що можуть їх використовувати, і повторіть.".to_string()
-    })?;
-    Ok(current_status(&app, &state))
+    }
+}
+
+/// Deletes the model's files; the shared runtime goes too once no other model needs it.
+fn remove_model(root: &Path, model: BuiltinModel) -> std::io::Result<()> {
+    let path = model_path(root, model);
+    remove_file_if_present(&path)?;
+    remove_file_if_present(&partial(&path))?;
+    if model == BuiltinModel::Translation {
+        remove_file_if_present(&root.join(NOTICE_FILE))?;
+    }
+    let other_left = BuiltinModel::ALL.into_iter().any(|other| {
+        let path = model_path(root, other);
+        other != model && (path.is_file() || partial(&path).is_file())
+    });
+    if other_left {
+        return Ok(());
+    }
+    match fs::remove_dir_all(root) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
 }
 
 #[tauri::command]
@@ -361,7 +482,7 @@ async fn install(app: &AppHandle, root: &Path, runtime: &Asset, job: &Job) -> Re
     let progress = Progress::new(app);
 
     let runtime_dir = root.join(RUNTIME_DIR);
-    if find_server(&runtime_dir).is_none() {
+    if !runtime_installed(root) {
         let archive = root.join(runtime.file);
         download(&client, runtime, &archive, job, &progress).await?;
         let (archive_for_extract, dir) = (archive.clone(), runtime_dir.clone());
@@ -376,10 +497,12 @@ async fn install(app: &AppHandle, root: &Path, runtime: &Asset, job: &Job) -> Re
         let _ = fs::remove_file(&archive);
     }
 
-    let model = model_path(root);
+    let model = model_path(root, job.model);
     if !model.is_file() {
-        download(&client, &MODEL, &model, job, &progress).await?;
-        let _ = fs::write(root.join("NOTICE.txt"), NOTICE);
+        download(&client, job.model.asset(), &model, job, &progress).await?;
+        if job.model == BuiltinModel::Translation {
+            let _ = fs::write(root.join(NOTICE_FILE), NOTICE);
+        }
     }
     Ok(())
 }
@@ -406,18 +529,7 @@ impl<'a> Progress<'a> {
             return;
         }
         *last = Instant::now();
-        let state = if job.verifying.load(Ordering::Relaxed) {
-            BuiltinState::Verifying
-        } else {
-            BuiltinState::Downloading
-        };
-        let status = BuiltinStatus {
-            state,
-            downloaded_mb: megabytes(job.downloaded.load(Ordering::Relaxed)),
-            total_mb: megabytes(total_size()),
-            error: None,
-        };
-        let _ = self.app.emit_to(MAIN_LABEL, PROGRESS_EVENT, &status);
+        let _ = self.app.emit_to(MAIN_LABEL, PROGRESS_EVENT, &job.status());
     }
 }
 
@@ -575,12 +687,45 @@ mod tests {
         fs::remove_dir_all(dir).unwrap();
     }
 
+    fn temp_root(name: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("rustlens-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        root
+    }
+
     #[test]
     fn partial_files_are_counted_up_to_their_size() {
-        let root = std::env::temp_dir().join(format!("rustlens-builtin-{}", std::process::id()));
-        fs::create_dir_all(&root).unwrap();
-        fs::write(partial(&model_path(&root)), vec![0; 10]).unwrap();
-        assert_eq!(bytes_on_disk(&root), 10);
+        let root = temp_root("builtin-partial");
+        fs::write(
+            partial(&model_path(&root, BuiltinModel::Translation)),
+            vec![0; 10],
+        )
+        .unwrap();
+        assert_eq!(bytes_on_disk(&root, BuiltinModel::Translation), 10);
+        assert_eq!(bytes_on_disk(&root, BuiltinModel::Explanation), 0);
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn deleting_one_model_keeps_the_runtime_the_other_still_uses() {
+        let root = temp_root("builtin-delete");
+        let runtime = root.join(RUNTIME_DIR);
+        fs::create_dir_all(&runtime).unwrap();
+        fs::write(runtime.join("llama-server"), b"").unwrap();
+        fs::write(model_path(&root, BuiltinModel::Translation), b"").unwrap();
+        fs::write(root.join(NOTICE_FILE), b"").unwrap();
+        fs::write(partial(&model_path(&root, BuiltinModel::Explanation)), b"").unwrap();
+
+        remove_model(&root, BuiltinModel::Translation).unwrap();
+        assert!(!model_path(&root, BuiltinModel::Translation).exists());
+        assert!(!root.join(NOTICE_FILE).exists());
+        assert!(
+            runtime.exists(),
+            "the explanation download still needs the runtime"
+        );
+
+        remove_model(&root, BuiltinModel::Explanation).unwrap();
+        assert!(!root.exists());
     }
 }

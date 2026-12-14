@@ -2,8 +2,10 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import {
   commands,
   type AppSettings,
+  type BuiltinModel,
   type BuiltinStatus,
   type EngineKind,
+  type Explanation,
   type ExportResult,
   type FragmentPreview,
   type FramePreview,
@@ -24,6 +26,8 @@ export const defaultSettings: AppSettings = {
   engine: { kind: "builtinGpu", customUrl: "", extraParams: "" },
   // True until Rust says otherwise, so people who already set the app up never see the welcome screen flash.
   onboarded: true,
+  explainer: { kind: "builtinGpu", customUrl: "", extraParams: "" },
+  explainerModel: "",
 };
 
 type CommandResult<T> = { status: "ok"; data: T } | { status: "error"; error: string };
@@ -87,20 +91,21 @@ export function onBuiltinProgress(cb: (status: BuiltinStatus) => void): Promise<
   });
 }
 
-export function getBuiltinStatus(): Promise<BuiltinStatus> {
-  return commands.getBuiltinStatus();
+export function getBuiltinStatus(model: BuiltinModel): Promise<BuiltinStatus> {
+  return commands.getBuiltinStatus(model);
 }
 
-export function downloadBuiltinModel(): Promise<BuiltinStatus> {
-  return unwrap(commands.downloadBuiltinModel());
+export function downloadBuiltinModel(model: BuiltinModel): Promise<BuiltinStatus> {
+  return unwrap(commands.downloadBuiltinModel(model));
 }
 
+/** Only one download runs at a time, so there is nothing to name. */
 export function cancelBuiltinDownload(): Promise<null> {
   return unwrap(commands.cancelBuiltinDownload());
 }
 
-export function deleteBuiltinModel(): Promise<BuiltinStatus> {
-  return unwrap(commands.deleteBuiltinModel());
+export function deleteBuiltinModel(model: BuiltinModel): Promise<BuiltinStatus> {
+  return unwrap(commands.deleteBuiltinModel(model));
 }
 
 export function openGemmaTerms(): Promise<null> {
@@ -155,6 +160,17 @@ export function translateText(
   languages: TranslationLanguages,
 ): Promise<TranslationResult> {
   return unwrap(commands.translateText(engine, model, text, languages));
+}
+
+/** Without a selection the model picks the hard words of the whole text itself. */
+export function explainText(
+  engine: TranslationEngine,
+  model: string,
+  text: string,
+  selection: string | null,
+  languages: TranslationLanguages,
+): Promise<Explanation> {
+  return unwrap(commands.explainText(engine, model, text, selection, languages));
 }
 
 export function listHistory(

@@ -1,6 +1,8 @@
-//! Runs the downloaded `llama-server` on loopback for the built-in model.
-//! The server is started ahead of the first translation and warmed up: the first Vulkan request
-//! takes seconds, which must not land on the player's first capture.
+//! Runs the downloaded `llama-server` on loopback, one process per built-in model.
+//! The translation server is started ahead of the first translation and warmed up: the first
+//! Vulkan request takes seconds, which must not land on the player's first capture. The
+//! explanation server starts on the first explanation and unloads the model after 5 idle minutes,
+//! so its memory is taken only while explanations are in use.
 
 use std::{
     fs::File,
@@ -17,9 +19,10 @@ use tauri_plugin_log::log;
 use serde_json::json;
 use tauri::{AppHandle, Manager};
 
-use crate::{builtin_model, translation::EngineKind};
-
-pub(crate) const MODEL_ALIAS: &str = "translategemma-4b";
+use crate::{
+    builtin_model::{self, BuiltinModel},
+    translation::EngineKind,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Device {
@@ -47,8 +50,37 @@ struct Running {
 
 const STOPPED: &str = "Вбудовану модель зупинено.";
 
-#[derive(Default)]
+/// Tauri keeps one state per type, so both servers live here.
+pub struct BuiltinServers {
+    translation: BuiltinServer,
+    explanation: BuiltinServer,
+}
+
+impl Default for BuiltinServers {
+    fn default() -> Self {
+        Self {
+            translation: BuiltinServer::new(BuiltinModel::Translation),
+            explanation: BuiltinServer::new(BuiltinModel::Explanation),
+        }
+    }
+}
+
+impl BuiltinServers {
+    pub(crate) fn get(&self, model: BuiltinModel) -> &BuiltinServer {
+        match model {
+            BuiltinModel::Translation => &self.translation,
+            BuiltinModel::Explanation => &self.explanation,
+        }
+    }
+
+    pub(crate) fn stop_all(&self) {
+        self.translation.stop();
+        self.explanation.stop();
+    }
+}
+
 pub struct BuiltinServer {
+    model: BuiltinModel,
     running: Mutex<Option<Running>>,
     // Serializes starts so two windows asking at once do not spawn two servers.
     starting: tauri::async_runtime::Mutex<()>,
@@ -57,6 +89,15 @@ pub struct BuiltinServer {
 }
 
 impl BuiltinServer {
+    fn new(model: BuiltinModel) -> Self {
+        Self {
+            model,
+            running: Mutex::default(),
+            starting: tauri::async_runtime::Mutex::new(()),
+            generation: AtomicU64::default(),
+        }
+    }
+
     fn take(&self) -> Option<Running> {
         self.running
             .lock()
@@ -128,8 +169,20 @@ impl BuiltinServer {
         }
         self.kill();
 
-        let Some((server, model)) = builtin_model::installed(app) else {
-            return Err("Спершу завантажте вбудовану модель на екрані «Моделі».".into());
+        let Some((server, model)) = builtin_model::installed(app, self.model) else {
+            return Err(match self.model {
+                BuiltinModel::Translation => {
+                    "Спершу завантажте вбудовану модель на екрані «Моделі»."
+                }
+                BuiltinModel::Explanation => {
+                    "Спершу завантажте модель пояснень на екрані «Моделі», вкладка «Пояснення»."
+                }
+            }
+            .into());
+        };
+        let log_name = match self.model {
+            BuiltinModel::Translation => "llama-server.log",
+            BuiltinModel::Explanation => "llama-server-explanation.log",
         };
         let port = TcpListener::bind("127.0.0.1:0")
             .and_then(|listener| listener.local_addr())
@@ -144,12 +197,25 @@ impl BuiltinServer {
             .arg("-m")
             .arg(&model)
             .args(["--host", "127.0.0.1", "--port", &port.to_string()])
-            .args(["-a", MODEL_ALIAS, "-c", "4096", "-np", "1", "--no-webui"])
+            .args([
+                "-a",
+                self.model.alias(),
+                "-c",
+                "4096",
+                "-np",
+                "1",
+                "--no-webui",
+            ])
             .stdin(Stdio::null());
         match device {
             Device::Gpu => command.args(["-ngl", "99"]),
             Device::Cpu => command.args(["-dev", "none", "-ngl", "0"]),
         };
+        // Explanations are occasional: an idle server gives ~3 GB back to the game and reloads the
+        // model on the next request in ~2 s (b13046). `/health` stays 200 while it sleeps.
+        if self.model == BuiltinModel::Explanation {
+            command.args(["--sleep-idle-seconds", "300"]);
+        }
         if let Some(dir) = server.parent() {
             command.current_dir(dir);
         }
@@ -158,7 +224,7 @@ impl BuiltinServer {
             .path()
             .app_log_dir()
             .ok()
-            .and_then(|dir| File::create(dir.join("llama-server.log")).ok());
+            .and_then(|dir| File::create(dir.join(log_name)).ok());
         match log_file.and_then(|file| Some((file.try_clone().ok()?, file))) {
             Some((out, err)) => command.stdout(out).stderr(err),
             None => command.stdout(Stdio::null()).stderr(Stdio::null()),
@@ -189,7 +255,7 @@ impl BuiltinServer {
         // warm-up counts as part of the start.
         let started = async {
             self.wait_ready(port, generation).await?;
-            warm_up(&base).await?;
+            warm_up(&base, self.model.alias()).await?;
             self.check(generation)
         }
         .await;
@@ -198,10 +264,13 @@ impl BuiltinServer {
             if self.generation() != generation {
                 return Err(STOPPED.into());
             }
-            log::error!("llama-server did not become ready on {device:?}: {error}");
+            log::error!(
+                "llama-server for {:?} did not become ready on {device:?}: {error}",
+                self.model
+            );
             return Err(match device {
                 Device::Gpu => "Не вдалося запустити модель на відеокарті. Спробуйте режим CPU на екрані «Моделі».".into(),
-                Device::Cpu => "Не вдалося запустити вбудовану модель. Подробиці — у llama-server.log у папці журналів.".into(),
+                Device::Cpu => format!("Не вдалося запустити вбудовану модель. Подробиці — у {log_name} у папці журналів."),
             });
         }
         if let Ok(mut running) = self.running.lock()
@@ -279,14 +348,14 @@ fn exit_with_app(child: &Child) {
 fn exit_with_app(_child: &Child) {}
 
 /// One tiny completion so GPU shaders are compiled before the first real translation.
-async fn warm_up(base: &str) -> Result<(), String> {
+async fn warm_up(base: &str, alias: &str) -> Result<(), String> {
     let client = reqwest::Client::builder()
         .no_proxy()
         .timeout(Duration::from_secs(60))
         .build()
         .map_err(|error| error.to_string())?;
     let body = json!({
-        "model": MODEL_ALIAS,
+        "model": alias,
         "messages": [{ "role": "user", "content": "Hi" }],
         "max_tokens": 1,
     });
@@ -304,19 +373,24 @@ async fn warm_up(base: &str) -> Result<(), String> {
     }
 }
 
-/// Starts the server in the background when the saved engine is built-in, so it is warm by the first capture.
+/// Starts the translation server in the background when the saved engine is built-in, so it is
+/// warm by the first capture.
 pub(crate) fn prewarm(app: &AppHandle, kind: EngineKind) {
     let Some(device) = Device::of(kind) else {
         return;
     };
-    if builtin_model::installed(app).is_none() {
+    if builtin_model::installed(app, BuiltinModel::Translation).is_none() {
         return;
     }
     // Taken now, not in the task: a `stop` saved right after must cancel this start.
-    let generation = app.state::<BuiltinServer>().generation();
+    let generation = app
+        .state::<BuiltinServers>()
+        .get(BuiltinModel::Translation)
+        .generation();
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        let server = app.state::<BuiltinServer>();
+        let server = app.state::<BuiltinServers>();
+        let server = server.get(BuiltinModel::Translation);
         match server.ensure_since(&app, device, generation).await {
             Err(error) if error != STOPPED => log::warn!("Built-in model prewarm failed: {error}"),
             _ => {}

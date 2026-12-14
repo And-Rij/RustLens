@@ -9,9 +9,10 @@ the Inter font (SIL OFL 1.1) and `tw-animate-css` (MIT) licenses are in their ow
 - **PP-OCRv6 small** text detection and recognition models - (c) PaddlePaddle Authors, Apache-2.0 (full text below). Source: https://github.com/PaddlePaddle/PaddleOCR
 - **MNN** inference engine, linked into the app through `ocr-rs` - (c) Alibaba Group, Apache-2.0 (full text below). Source: https://github.com/alibaba/MNN
 
-The built-in translation model and its server are not part of the installer: RustLens downloads them
-from their original sources on request. TranslateGemma is provided under the Gemma Terms of Use
-(`NOTICE.txt` next to the model), `llama-server` is part of llama.cpp (MIT, https://github.com/ggml-org/llama.cpp).
+The built-in translation and explanation models and their server are not part of the installer:
+RustLens downloads them from their original sources on request. TranslateGemma is provided under the
+Gemma Terms of Use (`NOTICE.txt` next to the model), Gemma 4 E4B under Apache-2.0, `llama-server` is
+part of llama.cpp (MIT, https://github.com/ggml-org/llama.cpp).
 
 ## Rust crates
 

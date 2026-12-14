@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { errorMessage, recognizeFragment } from "@/api/capture-api";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Textarea } from "@/components/ui/textarea";
+import type { ExplainerSettings } from "@/views/ExplanationView";
 import TranslationPanel, { type TranslationSettings } from "@/views/TranslationPanel";
 
 type Recognition =
@@ -15,15 +16,18 @@ export default function RecognizedText({
   compact,
   settingsReady,
   translationSettings,
+  explainer,
   onTranslationSettingsChange,
 }: {
   id: number;
   compact: boolean;
   settingsReady: boolean;
   translationSettings: TranslationSettings;
+  explainer: ExplainerSettings;
   onTranslationSettingsChange: (settings: TranslationSettings) => void;
 }) {
   const [recognition, setRecognition] = useState<Recognition>({ status: "loading" });
+  const [selection, setSelection] = useState("");
 
   useEffect(() => {
     let current = true;
@@ -55,10 +59,12 @@ export default function RecognizedText({
     return (
       <TranslationPanel
         text={recognition.text}
+        selection={selection}
         edited={recognition.edited}
         compact={compact}
         settingsReady={settingsReady}
         settings={translationSettings}
+        explainer={explainer}
         onSettingsChange={onTranslationSettingsChange}
       >
         <div className="flex flex-col gap-2">
@@ -70,6 +76,11 @@ export default function RecognizedText({
             className="min-h-24"
             value={recognition.text}
             onChange={(event) => setRecognition({ status: "ready", text: event.target.value, edited: true })}
+            // The selection survives the click on "Пояснити", which moves focus to the button.
+            onSelect={(event) => {
+              const { value, selectionStart, selectionEnd } = event.currentTarget;
+              setSelection(value.slice(selectionStart, selectionEnd));
+            }}
           />
         </div>
       </TranslationPanel>

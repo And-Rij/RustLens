@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, useTransition } from "react";
 import { HardDriveDownload, Server } from "lucide-react";
 import type {
+  BuiltinModel,
   BuiltinState,
   BuiltinStatus,
   EngineKind,
@@ -48,18 +49,45 @@ import ModelPicker from "@/views/ModelPicker";
 
 type EngineOption = { kind: EngineKind; name: string; description: string };
 
-const builtinEngines: EngineOption[] = [
-  {
-    kind: "builtinGpu",
-    name: "TranslateGemma 4B · GPU",
-    description: "Офлайн · вбудована · на відеокарті · найшвидше",
+/** The same screen sets up the translation engine and the explanation engine. */
+const roles = {
+  translation: {
+    builtinName: "TranslateGemma 4B",
+    legend: "Рушій перекладу",
+    intro:
+      "Вбудована модель працює в RustLens без інших програм. Локальні сервери теж працюють без інтернету. Хмарні провайдери отримують текст для перекладу через інтернет і потребують ключа API.",
+    modelLabel: "Модель перекладу",
+    modelChosen: "Виділений текст перекладатиметься цією моделлю одразу у вікні результату.",
+    modelMissing: "Виберіть модель, щоб виділений текст перекладався одразу у вікні результату.",
+    requests: "запиту перекладу",
   },
-  {
-    kind: "builtinCpu",
-    name: "TranslateGemma 4B · CPU",
-    description: "Офлайн · вбудована · на процесорі · у кілька разів повільніше",
+  explanation: {
+    builtinName: "Gemma 4 E4B",
+    legend: "Рушій пояснень",
+    intro:
+      "Пояснює слова й ідіоми з розпізнаного тексту: значення, короткий переклад і приклади. Потрібна загальна модель — TranslateGemma вміє лише перекладати. Вбудована Gemma 4 працює без інших програм, хмарні провайдери отримують текст через інтернет.",
+    modelLabel: "Модель пояснень",
+    modelChosen: "Слова пояснюватиме ця модель.",
+    modelMissing: "Виберіть загальну модель, не TranslateGemma: вона вміє лише перекладати.",
+    requests: "запиту пояснення",
   },
-];
+} satisfies Record<BuiltinModel, unknown>;
+
+function builtinEngines(role: BuiltinModel): EngineOption[] {
+  const name = roles[role].builtinName;
+  return [
+    {
+      kind: "builtinGpu",
+      name: `${name} · GPU`,
+      description: "Офлайн · вбудована · на відеокарті · найшвидше",
+    },
+    {
+      kind: "builtinCpu",
+      name: `${name} · CPU`,
+      description: "Офлайн · вбудована · на процесорі · у кілька разів повільніше",
+    },
+  ];
+}
 
 const localEngines: EngineOption[] = [
   { kind: "llamaApp", name: "Llama App", description: "Офлайн · локальний сервер · порт 9931" },
@@ -96,12 +124,14 @@ function modelSummary(models: TranslationModel[]) {
 }
 
 export default function ModelsView({
+  role,
   engine,
   model,
   advanced = true,
   onChange,
   onModelChange,
 }: {
+  role: BuiltinModel;
   engine: TranslationEngine;
   model: string;
   /** False on the welcome screen: request params only confuse a first setup. */
@@ -112,11 +142,15 @@ export default function ModelsView({
   const [check, setCheck] = useState<Check>({ status: "loading" });
   const [revision, setRevision] = useState(0);
   const { kind, customUrl, extraParams } = engine;
+  const text = roles[role];
+  const builtinOptions = builtinEngines(role);
   const cloud = cloudEngines.find((item) => item.kind === kind);
-  const builtin = builtinEngines.some((item) => item.kind === kind);
+  const builtin = builtinOptions.some((item) => item.kind === kind);
   const [builtinState, setBuiltinState] = useState<BuiltinState | null>(null);
   // Before the files exist there is nothing to connect to; the download card says what to do.
-  const waitingForBuiltin = builtin && builtinState !== "ready";
+  // The built-in explanation model has no model list to show either, and checking it would
+  // load a 5 GB file just for visiting this screen: it starts on the first explanation.
+  const skipCheck = builtin && (builtinState !== "ready" || role === "explanation");
   const details = useRef<HTMLDivElement>(null);
   const revealDetails = useRef(false);
 
@@ -132,7 +166,7 @@ export default function ModelsView({
   }, [kind]);
 
   useEffect(() => {
-    if (waitingForBuiltin) return;
+    if (skipCheck) return;
     let current = true;
     setCheck({ status: "loading" });
     void listTranslationModels({ kind, customUrl, extraParams: "" })
@@ -145,7 +179,7 @@ export default function ModelsView({
     return () => {
       current = false;
     };
-  }, [kind, customUrl, revision, waitingForBuiltin]);
+  }, [kind, customUrl, revision, skipCheck]);
 
   function engineCard(item: EngineOption) {
     return (
@@ -164,16 +198,12 @@ export default function ModelsView({
   return (
     <div className="flex flex-col gap-8">
       <FieldSet>
-        <FieldLegend>Рушій перекладу</FieldLegend>
-        <FieldDescription>
-          Вбудована модель працює в RustLens без інших програм. Локальні сервери теж працюють
-          без інтернету. Хмарні провайдери отримують текст для перекладу через інтернет і
-          потребують ключа API.
-        </FieldDescription>
+        <FieldLegend>{text.legend}</FieldLegend>
+        <FieldDescription>{text.intro}</FieldDescription>
         <RadioGroup
           value={kind}
           onValueChange={(value, { event }) => {
-            const next = [...builtinEngines, ...localEngines, ...cloudEngines].find(
+            const next = [...builtinOptions, ...localEngines, ...cloudEngines].find(
               (item) => item.kind === value,
             );
             if (!next) return;
@@ -182,7 +212,7 @@ export default function ModelsView({
           }}
         >
           <p className="text-xs text-muted-foreground">Вбудована</p>
-          {builtinEngines.map(engineCard)}
+          {builtinOptions.map(engineCard)}
           <p className="pt-2 text-xs text-muted-foreground">Локальні сервери</p>
           {localEngines.map(engineCard)}
           <p className="pt-2 text-xs text-muted-foreground">Хмарні</p>
@@ -200,13 +230,19 @@ export default function ModelsView({
           />
         ) : null}
 
-        {builtin ? <BuiltinModelCard onStateChange={setBuiltinState} /> : null}
+        {builtin ? (
+          <BuiltinModelCard
+            model={role}
+            name={text.builtinName}
+            onStateChange={setBuiltinState}
+          />
+        ) : null}
 
         {cloud ? (
           <ApiKeyForm key={cloud.kind} engine={cloud} onSaved={() => setRevision((value) => value + 1)} />
         ) : null}
 
-        {waitingForBuiltin ? null : (
+        {skipCheck ? null : (
           <>
         <Item variant="outline">
           <ItemMedia variant="icon">
@@ -237,7 +273,14 @@ export default function ModelsView({
           </ItemActions>
         </Item>
         {check.status === "ready" && check.models.length > 0 ? (
-          <ModelField models={check.models} model={model} onChange={onModelChange} />
+          <ModelField
+            models={check.models}
+            model={model}
+            label={text.modelLabel}
+            chosen={text.modelChosen}
+            missing={text.modelMissing}
+            onChange={onModelChange}
+          />
         ) : null}
         {check.status === "error" ? (
           <Alert variant="destructive">
@@ -253,6 +296,7 @@ export default function ModelsView({
         <ExtraParamsForm
           key={extraParams}
           saved={extraParams}
+          requests={text.requests}
           onSave={(params) => onChange({ ...engine, extraParams: params })}
         />
       ) : null}
@@ -263,10 +307,16 @@ export default function ModelsView({
 function ModelField({
   models,
   model,
+  label,
+  chosen,
+  missing,
   onChange,
 }: {
   models: TranslationModel[];
   model: string;
+  label: string;
+  chosen: string;
+  missing: string;
   onChange: (model: string) => void;
 }) {
   // A model saved for another engine is not offered here, so it reads as "not chosen".
@@ -279,7 +329,7 @@ function ModelField({
 
   return (
     <Field>
-      <FieldLabel htmlFor="engine-model">Модель перекладу</FieldLabel>
+      <FieldLabel htmlFor="engine-model">{label}</FieldLabel>
       <ModelPicker
         id="engine-model"
         models={models.map(({ id }) => id)}
@@ -288,11 +338,7 @@ function ModelField({
         placeholder="Виберіть модель"
         onChange={onChange}
       />
-      <FieldDescription>
-        {selected
-          ? "Виділений текст перекладатиметься цією моделлю одразу у вікні результату."
-          : "Виберіть модель, щоб виділений текст перекладався одразу у вікні результату."}
-      </FieldDescription>
+      <FieldDescription>{selected ? chosen : missing}</FieldDescription>
     </Field>
   );
 }
@@ -301,13 +347,23 @@ function gigabytes(megabytes: number) {
   return `${(megabytes / 1000).toLocaleString("uk-UA", { maximumFractionDigits: 2 })} ГБ`;
 }
 
-function BuiltinModelCard({ onStateChange }: { onStateChange: (state: BuiltinState) => void }) {
+function BuiltinModelCard({
+  model,
+  name,
+  onStateChange,
+}: {
+  model: BuiltinModel;
+  name: string;
+  onStateChange: (state: BuiltinState) => void;
+}) {
   const [status, setStatus] = useState<BuiltinStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [busy, startBusy] = useTransition();
 
   function apply(next: BuiltinStatus) {
+    // Progress events of both models share one channel.
+    if (next.model !== model) return;
     setStatus(next);
     onStateChange(next.state);
     if (next.error) setError(next.error);
@@ -315,14 +371,14 @@ function BuiltinModelCard({ onStateChange }: { onStateChange: (state: BuiltinSta
 
   useEffect(() => {
     let current = true;
-    void getBuiltinStatus().then((next) => {
+    void getBuiltinStatus(model).then((next) => {
       if (current) apply(next);
     });
     return () => {
       current = false;
     };
-    // Mount only: `apply` touches nothing but state setters.
-  }, []);
+    // `apply` touches nothing but state setters and `model`.
+  }, [model]);
 
   useTauriEvent(onBuiltinProgress, apply);
 
@@ -376,12 +432,17 @@ function BuiltinModelCard({ onStateChange }: { onStateChange: (state: BuiltinSta
                     ? `${gigabytes(downloaded)} з ${gigabytes(total)}`
                     : downloaded > 0
                       ? `Завантажено ${gigabytes(downloaded)} з ${gigabytes(total)}. Можна продовжити з того ж місця.`
-                      : `Модель і рушій llama.cpp, ${gigabytes(total)}. Зберігаються лише на цьому ПК.`}
+                      : `${name}, ${gigabytes(total)}. Зберігається лише на цьому ПК.`}
           </ItemDescription>
         </ItemContent>
         <ItemActions>
           {state === "missing" ? (
-            <Button type="button" size="sm" disabled={busy} onClick={() => run(downloadBuiltinModel)}>
+            <Button
+              type="button"
+              size="sm"
+              disabled={busy}
+              onClick={() => run(() => downloadBuiltinModel(model))}
+            >
               {downloaded > 0
                 ? `Продовжити · ${gigabytes(remaining)}`
                 : `Завантажити · ${gigabytes(total)}`}
@@ -406,7 +467,9 @@ function BuiltinModelCard({ onStateChange }: { onStateChange: (state: BuiltinSta
               onKeyDown={(event) => {
                 if (event.key === "Escape") setConfirmDelete(false);
               }}
-              onClick={() => (confirmDelete ? run(deleteBuiltinModel) : setConfirmDelete(true))}
+              onClick={() =>
+                confirmDelete ? run(() => deleteBuiltinModel(model)) : setConfirmDelete(true)
+              }
             >
               {confirmDelete ? "Точно видалити?" : "Видалити"}
             </Button>
@@ -421,7 +484,12 @@ function BuiltinModelCard({ onStateChange }: { onStateChange: (state: BuiltinSta
           <ProgressValue />
         </Progress>
       ) : null}
-      {state !== "unsupported" && state !== "ready" ? (
+      {state !== "unsupported" && state !== "ready" && model === "explanation" ? (
+        <p className="text-xs text-muted-foreground">
+          Модель — Google Gemma 4 E4B у квантизації QAT Q4_0, поширюється за ліцензією Apache 2.0.
+        </p>
+      ) : null}
+      {state !== "unsupported" && state !== "ready" && model === "translation" ? (
         <p className="text-xs text-muted-foreground">
           Модель — квантизована копія Google TranslateGemma 4B, що поширюється за Умовами
           використання Gemma. Завантажуючи її, ви погоджуєтеся з ними.{" "}
@@ -473,7 +541,7 @@ function CustomUrlForm({ saved, onSave }: { saved: string; onSave: (url: string)
           </Button>
         </div>
         <FieldDescription>
-          Базова адреса з <code>/v1</code>. Текст для перекладу надсилатиметься саме на неї.
+          Базова адреса з <code>/v1</code>. Розпізнаний текст надсилатиметься саме на неї.
         </FieldDescription>
       </Field>
     </form>
@@ -566,7 +634,7 @@ function ApiKeyForm({ engine, onSaved }: { engine: EngineOption; onSaved: () => 
       <Alert>
         <AlertTitle>Текст іде в інтернет</AlertTitle>
         <AlertDescription>
-          Розпізнаний текст надсилається {name} для перекладу. Провайдер може стягувати плату за
+          Розпізнаний текст надсилається {name}. Провайдер може стягувати плату за
           запити й зберігати їх за власними правилами.
         </AlertDescription>
       </Alert>
@@ -585,7 +653,15 @@ function paramsError(value: string) {
   return "Потрібен JSON-об’єкт у фігурних дужках.";
 }
 
-function ExtraParamsForm({ saved, onSave }: { saved: string; onSave: (params: string) => void }) {
+function ExtraParamsForm({
+  saved,
+  requests,
+  onSave,
+}: {
+  saved: string;
+  requests: string;
+  onSave: (params: string) => void;
+}) {
   const [draft, setDraft] = useState(saved);
   const error = paramsError(draft);
 
@@ -610,7 +686,7 @@ function ExtraParamsForm({ saved, onSave }: { saved: string; onSave: (params: st
           onChange={(event) => setDraft(event.target.value)}
         />
         <FieldDescription>
-          Необов’язково. JSON-поля додаються до кожного запиту перекладу й замінюють однойменні
+          Необов’язково. JSON-поля додаються до кожного {requests} й замінюють однойменні
           стандартні. Підходять для параметрів конкретного провайдера чи моделі.
         </FieldDescription>
         {error ? <FieldError>{error}</FieldError> : null}
