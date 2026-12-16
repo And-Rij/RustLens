@@ -208,7 +208,7 @@ export default function HistoryPanel() {
   return (
     <Card>
       <CardHeader>
-        <CardTitle>Історія перекладів</CardTitle>
+        <CardTitle>Історія</CardTitle>
         <CardDescription>{description}</CardDescription>
         <CardAction>
           <Button
