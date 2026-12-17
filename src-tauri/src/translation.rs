@@ -180,11 +180,33 @@ impl TranslationEngine {
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, specta::Type)]
+/// Source languages are those PP-OCRv6 small reads (Latin script, Japanese, Chinese);
+/// Ukrainian is offered only as a target. Codes match the TranslateGemma chat template.
 #[serde(rename_all = "lowercase")]
 pub enum LanguageCode {
     En,
-    Pl,
     De,
+    Fr,
+    Es,
+    It,
+    Pt,
+    Nl,
+    Pl,
+    Cs,
+    Sk,
+    Sl,
+    Hr,
+    Hu,
+    Ro,
+    Sv,
+    Da,
+    No,
+    Fi,
+    Tr,
+    Id,
+    Ms,
+    Ja,
+    Zh,
     Uk,
 }
 
@@ -201,8 +223,28 @@ impl LanguageCode {
     fn prompt_parts(self) -> (&'static str, &'static str) {
         match self {
             Self::En => ("English", "en"),
-            Self::Pl => ("Polish", "pl"),
             Self::De => ("German", "de"),
+            Self::Fr => ("French", "fr"),
+            Self::Es => ("Spanish", "es"),
+            Self::It => ("Italian", "it"),
+            Self::Pt => ("Portuguese", "pt"),
+            Self::Nl => ("Dutch", "nl"),
+            Self::Pl => ("Polish", "pl"),
+            Self::Cs => ("Czech", "cs"),
+            Self::Sk => ("Slovak", "sk"),
+            Self::Sl => ("Slovenian", "sl"),
+            Self::Hr => ("Croatian", "hr"),
+            Self::Hu => ("Hungarian", "hu"),
+            Self::Ro => ("Romanian", "ro"),
+            Self::Sv => ("Swedish", "sv"),
+            Self::Da => ("Danish", "da"),
+            Self::No => ("Norwegian", "no"),
+            Self::Fi => ("Finnish", "fi"),
+            Self::Tr => ("Turkish", "tr"),
+            Self::Id => ("Indonesian", "id"),
+            Self::Ms => ("Malay", "ms"),
+            Self::Ja => ("Japanese", "ja"),
+            Self::Zh => ("Chinese", "zh"),
             Self::Uk => ("Ukrainian", "uk"),
         }
     }
@@ -605,6 +647,19 @@ impl TranslationClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn language_codes_match_what_settings_store_and_templates_expect() {
+        let codes = [
+            "en", "de", "fr", "es", "it", "pt", "nl", "pl", "cs", "sk", "sl", "hr", "hu", "ro",
+            "sv", "da", "no", "fi", "tr", "id", "ms", "ja", "zh", "uk",
+        ];
+        let languages: Vec<LanguageCode> = serde_json::from_value(json!(codes)).unwrap();
+        for (language, code) in languages.into_iter().zip(codes) {
+            assert_eq!(language.code(), code);
+            assert!(!language.name().is_empty());
+        }
+    }
 
     #[test]
     fn incomplete_translation_is_an_error() {

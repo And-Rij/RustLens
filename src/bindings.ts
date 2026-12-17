@@ -130,7 +130,11 @@ export type HistoryPage = {
 	exportTotal: number,
 };
 
-export type LanguageCode = "en" | "pl" | "de" | "uk";
+/**
+ *  Source languages are those PP-OCRv6 small reads (Latin script, Japanese, Chinese);
+ *  Ukrainian is offered only as a target. Codes match the TranslateGemma chat template.
+ */
+export type LanguageCode = "en" | "de" | "fr" | "es" | "it" | "pt" | "nl" | "pl" | "cs" | "sk" | "sl" | "hr" | "hu" | "ro" | "sv" | "da" | "no" | "fi" | "tr" | "id" | "ms" | "ja" | "zh" | "uk";
 
 export type ThemeMode = "system" | "light" | "dark";
 

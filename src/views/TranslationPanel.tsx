@@ -7,6 +7,7 @@ import {
   translateText,
 } from "@/api/capture-api";
 import type {
+  LanguageCode,
   TranslationEngine,
   TranslationLanguages,
   TranslationModel,
@@ -86,12 +87,37 @@ export type TranslationSettings = {
   languages: TranslationLanguages;
 };
 
-const languageOptions = [
-  { code: "en", label: "Англійська" },
-  { code: "pl", label: "Польська" },
-  { code: "de", label: "Німецька" },
-  { code: "uk", label: "Українська" },
-] as const;
+// A Record, so a language added in Rust fails the build until it has a name here.
+const languageLabels: Record<LanguageCode, string> = {
+  en: "Англійська",
+  de: "Німецька",
+  fr: "Французька",
+  es: "Іспанська",
+  it: "Італійська",
+  pt: "Португальська",
+  nl: "Нідерландська",
+  pl: "Польська",
+  cs: "Чеська",
+  sk: "Словацька",
+  sl: "Словенська",
+  hr: "Хорватська",
+  hu: "Угорська",
+  ro: "Румунська",
+  sv: "Шведська",
+  da: "Данська",
+  no: "Норвезька",
+  fi: "Фінська",
+  tr: "Турецька",
+  id: "Індонезійська",
+  ms: "Малайська",
+  ja: "Японська",
+  zh: "Китайська",
+  uk: "Українська",
+};
+
+const languageOptions = (Object.entries(languageLabels) as [LanguageCode, string][])
+  .map(([code, label]) => ({ code, label }))
+  .sort((a, b) => a.label.localeCompare(b.label, "uk"));
 
 export default function TranslationPanel({
   children,
