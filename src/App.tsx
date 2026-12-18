@@ -1,6 +1,7 @@
 import { startTransition, useCallback, useEffect, useOptimistic, useRef, useState } from "react";
-import { X } from "lucide-react";
+import { AppWindow, X } from "lucide-react";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -15,6 +16,7 @@ import type { AppSettings, FragmentPreview } from "@/bindings";
 import {
   defaultSettings,
   errorMessage,
+  fitResultWindow,
   getFragment,
   getSettings,
   getShortcutError,
@@ -22,10 +24,12 @@ import {
   onCaptureError,
   onFragmentReady,
   onSettingsUpdated,
+  showMainWindow,
   updateSettings,
 } from "@/api/capture-api";
 import HistoryPanel from "@/views/HistoryPanel";
 import RecognizedText from "@/views/RecognizedText";
+import { languageLabels } from "@/views/TranslationPanel";
 import ModelsView from "@/views/ModelsView";
 import SettingsView from "@/views/SettingsView";
 import WelcomeView from "@/views/WelcomeView";
@@ -135,6 +139,21 @@ function App({ compact }: { compact: boolean }) {
     });
   }, []);
 
+  const compactMain = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const main = compactMain.current;
+    if (!compact || !main) return;
+
+    // The window follows the content height, so a short result needs no scrolling.
+    const observer = new ResizeObserver(() => {
+      void fitResultWindow(Math.ceil(main.getBoundingClientRect().height)).catch((reason) => {
+        setCaptureProblem({ title: "Не вдалося змінити розмір вікна", message: errorMessage(reason) });
+      });
+    });
+    observer.observe(main);
+    return () => observer.disconnect();
+  }, [compact]);
+
   useEffect(() => {
     if (!compact) return;
 
@@ -237,20 +256,17 @@ function App({ compact }: { compact: boolean }) {
     />
   ) : null;
   
-  const preview = fragment ? (
+  // The result window sits next to the game, so it shows text only.
+  const preview = fragment && !compact ? (
     <figure className="flex flex-col gap-2">
       <img
         src={fragment.preview.imageUrl}
         alt="Виділений фрагмент"
-        className={compact
-          ? "max-h-20 w-full border border-border object-contain"
-          : "max-h-64 w-full border border-border object-contain"}
+        className="max-h-64 w-full border border-border object-contain"
       />
-      {!compact && (
-        <figcaption className="text-xs text-muted-foreground tabular-nums">
-          {fragment.preview.width} × {fragment.preview.height} px
-        </figcaption>
-      )}
+      <figcaption className="text-xs text-muted-foreground tabular-nums">
+        {fragment.preview.width} × {fragment.preview.height} px
+      </figcaption>
     </figure>
   ) : null;
 
@@ -262,10 +278,33 @@ function App({ compact }: { compact: boolean }) {
   ) : null;
 
   if (compact) {
+    const { source, target } = settings.languages;
+    const openMain = () => {
+      void showMainWindow().catch((reason) => {
+        setCaptureProblem({ title: "Не вдалося відкрити RustLens", message: errorMessage(reason) });
+      });
+    };
     return (
-      <main className="flex min-h-svh w-full flex-col gap-3 px-3 pb-3">
-        <header className="sticky top-0 z-10 flex items-center justify-between gap-2 bg-background py-2">
+      <main ref={compactMain} className="flex w-full flex-col gap-3 px-3 pb-3">
+        <header className="sticky top-0 z-10 flex items-center gap-2 bg-background py-2">
           <h1 className="text-sm font-semibold">RustLens</h1>
+          <Badge
+            variant="secondary"
+            title={`${languageLabels[source]} → ${languageLabels[target]}`}
+          >
+            {source.toUpperCase()} → {target.toUpperCase()}
+          </Badge>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            className="ml-auto"
+            aria-label="Відкрити RustLens"
+            title="Мови й модель змінюються в головному вікні"
+            onClick={openMain}
+          >
+            <AppWindow aria-hidden="true" />
+          </Button>
           <Button type="button" variant="ghost" size="icon-sm" aria-label="Закрити" onClick={closeResult}>
             <X aria-hidden="true" />
           </Button>
@@ -273,7 +312,6 @@ function App({ compact }: { compact: boolean }) {
         {recognizedText ?? (!problem && (
           <p role="status" className="text-sm text-muted-foreground">Завантажуємо фрагмент…</p>
         ))}
-        {preview}
         {problemAlert}
       </main>
     );

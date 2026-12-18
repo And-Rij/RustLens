@@ -31,6 +31,8 @@ fn specta_builder() -> Builder<tauri::Wry> {
         capture::submit_selection,
         capture::get_fragment,
         result_window::hide_result_window,
+        result_window::show_main_window,
+        result_window::fit_result_window,
         ocr::recognize_fragment,
         translation::list_translation_models,
         translation::translate_text,

@@ -15,6 +15,7 @@ import type {
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useTauriEvent } from "@/hooks/use-tauri-event";
 import ExplanationView, {
   runExplanation,
@@ -88,7 +89,7 @@ export type TranslationSettings = {
 };
 
 // A Record, so a language added in Rust fails the build until it has a name here.
-const languageLabels: Record<LanguageCode, string> = {
+export const languageLabels: Record<LanguageCode, string> = {
   en: "Англійська",
   de: "Німецька",
   fr: "Французька",
@@ -147,6 +148,17 @@ export default function TranslationPanel({
   const [translation, translate, translating] = useActionState(runTranslation, { status: "idle" });
   const [explanation, explain, explaining] = useActionState(runExplanation, { status: "idle" });
   const autoTranslated = useRef(false);
+  const explanationRef = useRef<HTMLDivElement>(null);
+
+  // In the small result window results sit above the text and buttons, out of view after a click.
+  useEffect(() => {
+    if (compact && translation.status !== "idle") window.scrollTo({ top: 0 });
+  }, [compact, translation]);
+  useEffect(() => {
+    if (compact && explanation.status !== "idle") {
+      explanationRef.current?.scrollIntoView({ block: "start" });
+    }
+  }, [compact, explanation]);
 
   const { kind, customUrl } = settings.engine;
   useEffect(() => {
@@ -192,6 +204,15 @@ export default function TranslationPanel({
   const historyId = current?.status === "ready" ? current.historyId : null;
   // A new translation is never marked yet.
   const { mark, toggle: toggleExportMark } = useExportMark(historyId, false, compact);
+
+  const explainHint = "Виділіть слово чи фразу в тексті, щоб пояснити саме їх.";
+  const explainButtonProps = {
+    type: "button",
+    variant: "outline",
+    disabled: source === "" || sameLanguage || explaining,
+    onClick: startExplanation,
+  } as const;
+  const inMainWindow = compact ? " у головному вікні" : "";
 
   function startTranslation() {
     if (canTranslate) startTransition(() => translate(request));
@@ -260,112 +281,127 @@ export default function TranslationPanel({
         </div>
       ) : null}
       {explainer ? (
-        <ExplanationView
-          state={currentExplanation}
-          pending={explaining}
-          compact={compact}
-          builtin={explainer.engine.kind === "builtinGpu" || explainer.engine.kind === "builtinCpu"}
-        />
+        // The margin clears the sticky header; an empty wrapper must not add a flex gap.
+        <div ref={explanationRef} className="scroll-mt-12 empty:hidden">
+          <ExplanationView
+            state={currentExplanation}
+            pending={explaining}
+            compact={compact}
+            builtin={explainer.engine.kind === "builtinGpu" || explainer.engine.kind === "builtinCpu"}
+          />
+        </div>
       ) : null}
     </>
   );
 
   return (
-    <section aria-label="Переклад" className="flex flex-col gap-4">
+    <section aria-label="Переклад" className={compact ? "flex flex-col gap-3" : "flex flex-col gap-4"}>
       {compact ? feedback : null}
       {/* Edits during a request would hide its already-saved result as stale. */}
       <fieldset disabled={translating} className="min-w-0">
         {children}
       </fieldset>
-      <div className="grid gap-4 sm:grid-cols-2">
-        {(["source", "target"] as const).map((field) => (
-          <div key={field} className="flex flex-col gap-2">
-            <label className="text-sm font-medium" htmlFor={`translation-${field}`}>
-              {field === "source" ? "Мова оригіналу" : "Мова перекладу"}
-            </label>
-            <NativeSelect
-              id={`translation-${field}`}
-              className="w-full"
-              value={languages[field]}
-              disabled={translating}
-              onChange={(event) => {
-                const language = languageOptions.find(({ code }) => code === event.target.value);
-                if (!language) return;
-                onSettingsChange({
-                  ...settings,
-                  languages: { ...languages, [field]: language.code },
-                });
-              }}
-            >
-              {languageOptions.filter(({ code }) => field === "target" || code !== "uk").map(
-                ({ code, label }) => (
-                  <NativeSelectOption key={code} value={code}>{label}</NativeSelectOption>
-                ),
-              )}
-            </NativeSelect>
-          </div>
-        ))}
-      </div>
+      {compact ? null : (
+        <div className="grid gap-4 sm:grid-cols-2">
+          {(["source", "target"] as const).map((field) => (
+            <div key={field} className="flex flex-col gap-2">
+              <label className="text-sm font-medium" htmlFor={`translation-${field}`}>
+                {field === "source" ? "Мова оригіналу" : "Мова перекладу"}
+              </label>
+              <NativeSelect
+                id={`translation-${field}`}
+                className="w-full"
+                value={languages[field]}
+                disabled={translating}
+                onChange={(event) => {
+                  const language = languageOptions.find(({ code }) => code === event.target.value);
+                  if (!language) return;
+                  onSettingsChange({
+                    ...settings,
+                    languages: { ...languages, [field]: language.code },
+                  });
+                }}
+              >
+                {languageOptions.filter(({ code }) => field === "target" || code !== "uk").map(
+                  ({ code, label }) => (
+                    <NativeSelectOption key={code} value={code}>{label}</NativeSelectOption>
+                  ),
+                )}
+              </NativeSelect>
+            </div>
+          ))}
+        </div>
+      )}
       {sameLanguage ? (
         <p role="status" className="text-sm text-muted-foreground">
-          Виберіть різні мови оригіналу й перекладу.
+          Виберіть різні мови оригіналу й перекладу{inMainWindow}.
         </p>
       ) : null}
-      <div className="flex flex-col gap-2">
-        <label className="text-sm font-medium" htmlFor="translation-model">
-          Модель перекладу
-        </label>
-        <ModelPicker
-          id="translation-model"
-          models={availableModels.map(({ id }) => id)}
-          value={model}
-          disabled={translating || availableModels.length === 0}
-          placeholder={
-            models.status === "loading" ? "Перевіряємо сервер перекладу…" : "Виберіть модель"
-          }
-          onChange={(value) => onSettingsChange({ ...settings, model: value })}
-        />
-      </div>
+      {compact ? null : (
+        <div className="flex flex-col gap-2">
+          <label className="text-sm font-medium" htmlFor="translation-model">
+            Модель перекладу
+          </label>
+          <ModelPicker
+            id="translation-model"
+            models={availableModels.map(({ id }) => id)}
+            value={model}
+            disabled={translating || availableModels.length === 0}
+            placeholder={
+              models.status === "loading" ? "Перевіряємо сервер перекладу…" : "Виберіть модель"
+            }
+            onChange={(value) => onSettingsChange({ ...settings, model: value })}
+          />
+        </div>
+      )}
       {models.status === "error" ? (
         <p role="status" className="text-sm text-muted-foreground">
           {models.message}
         </p>
       ) : models.status === "ready" && availableModels.length === 0 ? (
         <p role="status" className="text-sm text-muted-foreground">
-          Сервер не повідомив жодної моделі. Завантажте модель і оновіть список.
+          Сервер не повідомив жодної моделі. Завантажте модель і оновіть список{inMainWindow}.
+        </p>
+      ) : compact && models.status === "ready" && model === "" ? (
+        <p role="status" className="text-sm text-muted-foreground">
+          Виберіть модель перекладу в головному вікні.
         </p>
       ) : null}
       <div className="flex flex-wrap gap-2">
         <Button type="button" disabled={!canTranslate || translating} onClick={startTranslation}>
           Перекласти
         </Button>
-        {explainer ? (
-          <Button
-            type="button"
-            variant="outline"
-            disabled={source === "" || sameLanguage || explaining}
-            onClick={startExplanation}
-          >
+        {explainer && compact ? (
+          // The small result window has no room for a longer label or the hint as a separate line.
+          <Tooltip>
+            <TooltipTrigger render={<Button {...explainButtonProps} />}>
+              <Lightbulb data-icon="inline-start" aria-hidden="true" />
+              Пояснити
+            </TooltipTrigger>
+            <TooltipContent>{selected ? "Пояснити виділене" : explainHint}</TooltipContent>
+          </Tooltip>
+        ) : explainer ? (
+          <Button {...explainButtonProps}>
             <Lightbulb data-icon="inline-start" aria-hidden="true" />
             {selected ? "Пояснити виділене" : "Пояснити"}
           </Button>
         ) : null}
-        <Button
-          type="button"
-          variant="outline"
-          disabled={translating || models.status === "loading"}
-          onClick={() => {
-            setModels({ status: "loading" });
-            setRevision((value) => value + 1);
-          }}
-        >
-          Оновити список моделей
-        </Button>
+        {compact ? null : (
+          <Button
+            type="button"
+            variant="outline"
+            disabled={translating || models.status === "loading"}
+            onClick={() => {
+              setModels({ status: "loading" });
+              setRevision((value) => value + 1);
+            }}
+          >
+            Оновити список моделей
+          </Button>
+        )}
       </div>
-      {explainer && !selected ? (
-        <p className="text-xs text-muted-foreground">
-          Виділіть слово чи фразу в тексті, щоб пояснити саме їх.
-        </p>
+      {explainer && !selected && !compact ? (
+        <p className="text-xs text-muted-foreground">{explainHint}</p>
       ) : null}
       {compact ? null : feedback}
     </section>

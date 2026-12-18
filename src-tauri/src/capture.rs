@@ -209,6 +209,10 @@ impl CaptureState {
             .map_err(|_| "Стан захоплення недоступний.".to_string())
     }
 
+    pub(crate) fn fragment_rect(&self) -> Result<Option<Rect>, String> {
+        Ok(self.latest_fragment()?.map(|fragment| fragment.screen_rect))
+    }
+
     pub(crate) fn fragment_image(&self, id: u32) -> Result<Arc<DynamicImage>, String> {
         self.latest_fragment()?
             .filter(|fragment| fragment.id == id)

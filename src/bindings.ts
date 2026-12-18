@@ -14,6 +14,9 @@ export const commands = {
 	preview: FramePreview,
 } | null, string>(__TAURI_INVOKE("get_fragment")),
 	hideResultWindow: () => typedError<null, string>(__TAURI_INVOKE("hide_result_window")),
+	/**  Languages and models are chosen in the main window, so the result window links to it. */
+	showMainWindow: () => typedError<null, string>(__TAURI_INVOKE("show_main_window")),
+	fitResultWindow: (height: number | null) => typedError<null, string>(__TAURI_INVOKE("fit_result_window", { height })),
 	recognizeFragment: (id: number) => typedError<string, string>(__TAURI_INVOKE("recognize_fragment", { id })),
 	listTranslationModels: (engine: TranslationEngine) => typedError<TranslationModel[], string>(__TAURI_INVOKE("list_translation_models", { engine })),
 	translateText: (engine: TranslationEngine, model: string, text: string, languages: TranslationLanguages) => typedError<TranslationResult, string>(__TAURI_INVOKE("translate_text", { engine, model, text, languages })),

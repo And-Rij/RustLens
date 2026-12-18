@@ -145,6 +145,14 @@ export function hideResultWindow(): Promise<null> {
   return unwrap(commands.hideResultWindow());
 }
 
+export function fitResultWindow(height: number): Promise<null> {
+  return unwrap(commands.fitResultWindow(height));
+}
+
+export function showMainWindow(): Promise<null> {
+  return unwrap(commands.showMainWindow());
+}
+
 export function recognizeFragment(id: number): Promise<string> {
   return unwrap(commands.recognizeFragment(id));
 }

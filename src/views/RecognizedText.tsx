@@ -73,7 +73,7 @@ export default function RecognizedText({
           </label>
           <Textarea
             id="recognized-text"
-            className="min-h-24"
+            className={compact ? undefined : "min-h-24"}
             value={recognition.text}
             onChange={(event) => setRecognition({ status: "ready", text: event.target.value, edited: true })}
             // The selection survives the click on "Пояснити", which moves focus to the button.
