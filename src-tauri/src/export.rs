@@ -76,13 +76,15 @@ fn html(text: &str) -> String {
     out
 }
 
-/// Byte range of the first case-insensitive match, so the word can be bolded in its line.
+/// Byte range of a case-insensitive match, so the word can be bolded in its line.
+/// A whole word wins over a match inside another word ("it" in "Wait, it's"); scripts
+/// without spaces, such as Japanese, have no whole words and take the first match.
 fn find_ignore_case(haystack: &str, needle: &str) -> Option<std::ops::Range<usize>> {
     let needle: Vec<char> = needle.chars().flat_map(char::to_lowercase).collect();
     if needle.is_empty() {
         return None;
     }
-    haystack.char_indices().find_map(|(start, _)| {
+    let mut matches = haystack.char_indices().filter_map(|(start, _)| {
         let mut want = needle.iter();
         for (offset, ch) in haystack[start..].char_indices() {
             for lower in ch.to_lowercase() {
@@ -95,7 +97,22 @@ fn find_ignore_case(haystack: &str, needle: &str) -> Option<std::ops::Range<usiz
             }
         }
         None
-    })
+    });
+    let whole_word = |range: &std::ops::Range<usize>| {
+        !haystack[..range.start]
+            .chars()
+            .next_back()
+            .is_some_and(char::is_alphanumeric)
+            && !haystack[range.end..]
+                .chars()
+                .next()
+                .is_some_and(char::is_alphanumeric)
+    };
+    let first = matches.next()?;
+    if whole_word(&first) {
+        return Some(first);
+    }
+    matches.find(whole_word).or(Some(first))
 }
 
 /// Word cards: the word in its game line on the front, so it is recalled in context.
@@ -116,8 +133,12 @@ fn word_card(entry: &HistoryEntry, word: &WordDetails) -> (String, String) {
             None => front.push_str(&html(&word.context)),
         }
     }
+    // A model may give no short translation; the meaning then opens the back.
     let mut back = html(&entry.translated_text);
-    let _ = write!(back, "<br><br>{}", html(&word.meaning));
+    if !back.is_empty() {
+        back.push_str("<br><br>");
+    }
+    back.push_str(&html(&word.meaning));
     if !word.examples.is_empty() {
         back.push_str("<ul>");
         for example in &word.examples {
@@ -378,11 +399,31 @@ mod tests {
     }
 
     #[test]
-    fn find_ignore_case_matches_whole_characters_only() {
+    fn format_anki_tsv_starts_the_back_with_the_meaning_without_a_translation() {
+        let mut word = entry("wits", "");
+        word.word = Some(WordDetails {
+            meaning: "Your ability to think fast.".into(),
+            examples: Vec::new(),
+            context: String::new(),
+        });
+
+        let tsv = format_anki_tsv(&[word]);
+
+        assert_eq!(
+            tsv.lines().nth(3).unwrap(),
+            "<b>wits</b>	Your ability to think fast.	rustlens en-uk word"
+        );
+    }
+
+    #[test]
+    fn find_ignore_case_prefers_whole_words_and_matches_whole_characters() {
         assert_eq!(find_ignore_case("Über die Straße", "straße"), Some(10..17));
         assert_eq!(find_ignore_case("ÜBER", "über"), Some(0..5));
         assert_eq!(find_ignore_case("gate", "gates"), None);
         assert_eq!(find_ignore_case("gate", ""), None);
+        assert_eq!(find_ignore_case("Wait, it's here", "it"), Some(6..8));
+        assert_eq!(find_ignore_case("Waiting", "wait"), Some(0..4));
+        assert_eq!(find_ignore_case("目を離すな", "離す"), Some(6..12));
     }
 
     #[test]
