@@ -3,6 +3,7 @@ mod builtin_server;
 mod capture;
 mod explanation;
 mod export;
+mod games;
 mod geometry;
 mod history;
 mod ocr;
@@ -44,6 +45,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
         builtin_model::cancel_builtin_download,
         builtin_model::delete_builtin_model,
         builtin_model::open_gemma_terms,
+        games::new_game_round,
         history::list_history,
         history::set_history_export_mark,
         history::delete_history_entry,

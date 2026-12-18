@@ -33,6 +33,7 @@ export const commands = {
 	cancelBuiltinDownload: () => typedError<null, string>(__TAURI_INVOKE("cancel_builtin_download")),
 	deleteBuiltinModel: (model: BuiltinModel) => typedError<BuiltinStatus, string>(__TAURI_INVOKE("delete_builtin_model", { model })),
 	openGemmaTerms: () => typedError<null, string>(__TAURI_INVOKE("open_gemma_terms")),
+	newGameRound: (mode: GameMode) => typedError<GameQuestion[], string>(__TAURI_INVOKE("new_game_round", { mode })),
 	listHistory: (query: string | null, exportOnly: boolean | null, limit: number | null) => typedError<HistoryPage, string>(__TAURI_INVOKE("list_history", { query, exportOnly, limit })),
 	setHistoryExportMark: (id: number, marked: boolean) => typedError<HistoryEntry, string>(__TAURI_INVOKE("set_history_export_mark", { id, marked })),
 	deleteHistoryEntry: (id: number) => typedError<null, string>(__TAURI_INVOKE("delete_history_entry", { id })),
@@ -114,6 +115,22 @@ export type FramePreview = {
 	width: number,
 	height: number,
 	imageUrl: string,
+};
+
+export type GameMode = 
+/**  Pick the translation of a word or phrase out of four. */
+"choice" | 
+/**  Pick the word that fills the gap in a line out of four. */
+"cloze" | 
+/**  Type an explained word from its translation and its line with a gap. */
+"spelling";
+
+export type GameQuestion = {
+	prompt: string,
+	hint: string | null,
+	/**  Empty when the answer is typed. */
+	options: string[],
+	answer: string,
 };
 
 export type HistoryEntry = {

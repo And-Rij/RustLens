@@ -627,6 +627,38 @@ async fn run_db<T: Send + 'static>(
         .map_err(|error| db_error("History worker failed", error, failure))?
 }
 
+/// Newest first, so a line captured several times keeps its latest translation.
+// shortcut: reads the whole history into memory; fine up to tens of thousands of rows, page it beyond that.
+pub(crate) async fn fetch_all_entries(app: AppHandle) -> Result<Vec<HistoryEntry>, String> {
+    run_db(
+        app,
+        "Не вдалося завантажити історію для гри.",
+        |conn| {
+            let mut stmt = conn
+                .prepare(&format!(
+                    "SELECT {ENTRY_COLUMNS} FROM translations ORDER BY id DESC"
+                ))
+                .map_err(|error| {
+                    db_error(
+                        "Could not prepare game history query",
+                        error,
+                        "Не вдалося завантажити історію для гри.",
+                    )
+                })?;
+            stmt.query_map([], row_to_entry)
+                .and_then(Iterator::collect)
+                .map_err(|error| {
+                    db_error(
+                        "Could not query game history",
+                        error,
+                        "Не вдалося завантажити історію для гри.",
+                    )
+                })
+        },
+    )
+    .await
+}
+
 pub(crate) async fn fetch_export_batch(
     app: AppHandle,
 ) -> Result<(Vec<HistoryEntry>, String), String> {

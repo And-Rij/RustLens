@@ -86,6 +86,7 @@ export default function ShortcutControl({
   const [recording, setRecording] = useState(false);
   const [hint, setHint] = useState<string | null>(null);
   const submittedRef = useRef(false);
+  const rootRef = useRef<HTMLDivElement>(null);
   // Parent passes a fresh callback each render; it must not restart recording (pause/unpause).
   const submit = useEffectEvent((shortcut: string) => onChange(shortcut));
 
@@ -133,12 +134,22 @@ export default function ShortcutControl({
       submit(parsed.shortcut);
     };
 
+    // Pressing or focusing anything else (such as the second shortcut's «Змінити») ends recording,
+    // so two controls never catch the same keys.
+    const onOutside = (event: Event) => {
+      if (!rootRef.current?.contains(event.target as Node)) cancelRecording();
+    };
+
     window.addEventListener("keydown", onKeyDown, true);
     window.addEventListener("blur", cancelRecording);
+    window.addEventListener("pointerdown", onOutside, true);
+    window.addEventListener("focusin", onOutside, true);
 
     return () => {
       window.removeEventListener("keydown", onKeyDown, true);
       window.removeEventListener("blur", cancelRecording);
+      window.removeEventListener("pointerdown", onOutside, true);
+      window.removeEventListener("focusin", onOutside, true);
       if (!submittedRef.current) {
         void setShortcutPaused(false).catch(() => {});
       }
@@ -146,7 +157,7 @@ export default function ShortcutControl({
   }, [recording]);
 
   return (
-    <div className="flex flex-col gap-2">
+    <div ref={rootRef} className="flex flex-col gap-2">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <kbd className="border border-border bg-muted px-2 py-1 text-xs font-semibold tracking-wider text-foreground">
           {recording ? "Натисніть комбінацію…" : value}

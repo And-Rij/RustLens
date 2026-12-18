@@ -9,6 +9,8 @@ import {
   type ExportResult,
   type FragmentPreview,
   type FramePreview,
+  type GameMode,
+  type GameQuestion,
   type HistoryEntry,
   type HistoryPage,
   type TranslationEngine,
@@ -180,6 +182,10 @@ export function explainText(
   languages: TranslationLanguages,
 ): Promise<Explanation> {
   return unwrap(commands.explainText(engine, model, text, selection, languages));
+}
+
+export function newGameRound(mode: GameMode): Promise<GameQuestion[]> {
+  return unwrap(commands.newGameRound(mode));
 }
 
 export function listHistory(

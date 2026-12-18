@@ -27,6 +27,7 @@ import {
   showMainWindow,
   updateSettings,
 } from "@/api/capture-api";
+import GamesView from "@/views/GamesView";
 import HistoryPanel from "@/views/HistoryPanel";
 import RecognizedText from "@/views/RecognizedText";
 import { languageLabels } from "@/views/TranslationPanel";
@@ -328,7 +329,8 @@ function App({ compact }: { compact: boolean }) {
     );
   }
 
-  // Translate and History stay mounted and are only hidden: unmounting would drop edited text and translations,
+  // Translate, History and Games stay mounted and are only hidden: unmounting would drop edited text, translations
+  // and a round in progress (a new fragment switches to Translate),
   // and <Activity> re-runs effects, which would reset the edited text to the cached OCR result.
   return (
     <SidebarProvider defaultOpen={false}>
@@ -357,6 +359,9 @@ function App({ compact }: { compact: boolean }) {
           </div>
           <div hidden={screen !== "history"}>
             <HistoryPanel />
+          </div>
+          <div hidden={screen !== "games"}>
+            <GamesView />
           </div>
           {/* Models and Settings unmount on leave: their state lives in Rust, and unmounting
               ends shortcut recording, which otherwise keeps the global hotkey paused. */}

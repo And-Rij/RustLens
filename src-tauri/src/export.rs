@@ -79,7 +79,7 @@ fn html(text: &str) -> String {
 /// Byte range of a case-insensitive match, so the word can be bolded in its line.
 /// A whole word wins over a match inside another word ("it" in "Wait, it's"); scripts
 /// without spaces, such as Japanese, have no whole words and take the first match.
-fn find_ignore_case(haystack: &str, needle: &str) -> Option<std::ops::Range<usize>> {
+pub(crate) fn find_ignore_case(haystack: &str, needle: &str) -> Option<std::ops::Range<usize>> {
     let needle: Vec<char> = needle.chars().flat_map(char::to_lowercase).collect();
     if needle.is_empty() {
         return None;
