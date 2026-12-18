@@ -13053,7 +13053,7 @@ SOFTWARE.
 ### MIT License
 
 Used by:
-- rustlens 0.4.0 - https://github.com/And-Rij/RustLens
+- rustlens 0.5.0 - https://github.com/And-Rij/RustLens
 - block2 0.6.2 - https://github.com/madsmtm/objc2
 - brotli-decompressor 6.2.0 - https://github.com/dropbox/rust-brotli-decompressor
 - cookie-factory 0.3.3 - https://github.com/rust-bakery/cookie-factory
