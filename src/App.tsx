@@ -344,7 +344,7 @@ function App({ compact }: { compact: boolean }) {
                 <CardDescription>
                   {fragment
                     ? "Виділена область екрана."
-                    : `Натисніть ${settings.shortcut} і обведіть фрагмент із текстом.`}
+                    : `Натисніть ${settings.shortcut} і обведіть фрагмент із текстом. ${settings.repeatShortcut} потім перекладає ту саму область без виділення.`}
                 </CardDescription>
               </CardHeader>
               <CardContent className="flex flex-col gap-4">

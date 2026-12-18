@@ -12,12 +12,17 @@ use tauri_plugin_store::StoreExt;
 use crate::{
     builtin_model::BuiltinModel,
     builtin_server::{self, BuiltinServers, Device},
-    capture, overlay, result_window, shortcut,
+    capture,
+    geometry::Rect,
+    overlay, result_window, shortcut,
     translation::{TranslationEngine, TranslationLanguages},
 };
 
 const STORE_FILE: &str = "settings.json";
 const SETTINGS_KEY: &str = "settings";
+// Kept apart from `AppSettings`: the webview saves whole settings objects and would overwrite
+// a newer area with its stale copy.
+const PINNED_AREA_KEY: &str = "pinnedArea";
 pub(crate) const SETTINGS_UPDATED_EVENT: &str = "settings-updated";
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, specta::Type)]
@@ -48,6 +53,8 @@ pub struct AppSettings {
     pub languages: TranslationLanguages,
     pub theme: ThemeMode,
     pub shortcut: String,
+    /// Captures the last selected area again, without selecting.
+    pub repeat_shortcut: String,
     pub engine: TranslationEngine,
     /// The welcome screen was finished; until then the main window shows it instead of the app.
     pub onboarded: bool,
@@ -64,6 +71,7 @@ impl Default for AppSettings {
             languages: TranslationLanguages::default(),
             theme: ThemeMode::System,
             shortcut: shortcut::DEFAULT_SHORTCUT.to_string(),
+            repeat_shortcut: shortcut::DEFAULT_REPEAT_SHORTCUT.to_string(),
             engine: TranslationEngine::default(),
             onboarded: false,
             explainer: TranslationEngine::default(),
@@ -106,12 +114,16 @@ fn normalize(mut settings: AppSettings) -> AppSettings {
     settings.model = settings.model.trim().to_string();
     settings.explainer_model = settings.explainer_model.trim().to_string();
     settings.shortcut = settings.shortcut.trim().to_string();
+    settings.repeat_shortcut = settings.repeat_shortcut.trim().to_string();
     for engine in [&mut settings.engine, &mut settings.explainer] {
         engine.custom_url = engine.custom_url.trim().to_string();
         engine.extra_params = engine.extra_params.trim().to_string();
     }
     if settings.shortcut.is_empty() {
         settings.shortcut = shortcut::DEFAULT_SHORTCUT.to_string();
+    }
+    if settings.repeat_shortcut.is_empty() {
+        settings.repeat_shortcut = shortcut::DEFAULT_REPEAT_SHORTCUT.to_string();
     }
     settings
 }
@@ -174,6 +186,25 @@ pub(crate) fn load_or_default(app: &AppHandle) -> AppSettings {
     parse_settings(store.get(SETTINGS_KEY))
 }
 
+pub(crate) fn load_pinned_area(app: &AppHandle) -> Option<Rect> {
+    let store = app
+        .store(STORE_FILE)
+        .inspect_err(|error| log::error!("Failed to open settings store: {error}"))
+        .ok()?;
+    serde_json::from_value(store.get(PINNED_AREA_KEY)?)
+        .inspect_err(|error| log::warn!("Ignoring an unreadable pinned area: {error}"))
+        .ok()
+}
+
+pub(crate) fn save_pinned_area(app: &AppHandle, area: Rect) -> Result<(), String> {
+    let store = app.store(STORE_FILE).map_err(|error| error.to_string())?;
+    store.set(
+        PINNED_AREA_KEY,
+        serde_json::to_value(area).map_err(|error| error.to_string())?,
+    );
+    store.save().map_err(|error| error.to_string())
+}
+
 pub(crate) fn apply_window_theme(window: &WebviewWindow, theme: ThemeMode) {
     let _ = window.set_theme(theme.into_tauri_theme());
 }
@@ -212,8 +243,15 @@ pub async fn update_settings(
     normalized.engine.extra_params()?;
     normalized.explainer.extra_params()?;
     let previous = state.current()?;
-    if normalized.shortcut != previous.shortcut || !shortcut::is_registered(&app) {
-        normalized.shortcut = shortcut::rebind(&app, &normalized.shortcut)?;
+    let shortcuts_changed = normalized.shortcut != previous.shortcut
+        || normalized.repeat_shortcut != previous.repeat_shortcut;
+    if shortcuts_changed {
+        (normalized.shortcut, normalized.repeat_shortcut) =
+            shortcut::rebind(&app, &normalized.shortcut, &normalized.repeat_shortcut)?;
+    } else if !shortcut::is_registered(&app) {
+        // Brings keys back after recording or a startup conflict. A key another app holds must
+        // not block saving languages or the theme; its error stays in the shortcut status.
+        let _ = shortcut::rebind(&app, &normalized.shortcut, &normalized.repeat_shortcut);
     }
     let value = serde_json::to_value(&normalized).map_err(|error| {
         log::error!("Failed to serialize settings: {error}");
@@ -240,8 +278,8 @@ pub async fn update_settings(
     .and_then(|result| result);
     if let Err(error) = saved {
         // The OS already has the new shortcut; keep it in step with the file that still has the old one.
-        if normalized.shortcut != previous.shortcut {
-            let _ = shortcut::rebind(&app, &previous.shortcut);
+        if shortcuts_changed {
+            let _ = shortcut::rebind(&app, &previous.shortcut, &previous.repeat_shortcut);
         }
         return Err(error);
     }
@@ -303,6 +341,7 @@ mod tests {
         assert_eq!(parsed.languages, TranslationLanguages::default());
         assert_eq!(parsed.theme, ThemeMode::Dark);
         assert_eq!(parsed.shortcut, shortcut::DEFAULT_SHORTCUT);
+        assert_eq!(parsed.repeat_shortcut, shortcut::DEFAULT_REPEAT_SHORTCUT);
         assert_eq!(parsed.engine.kind, crate::translation::EngineKind::LlamaApp);
         assert!(parsed.onboarded);
     }
@@ -352,6 +391,7 @@ mod tests {
             },
             theme: ThemeMode::Light,
             shortcut: "  ".into(),
+            repeat_shortcut: " F8 ".into(),
             engine: TranslationEngine::default(),
             onboarded: true,
             explainer: TranslationEngine {
@@ -368,6 +408,7 @@ mod tests {
         assert_eq!(normalized.languages.target, LanguageCode::De);
         assert_eq!(normalized.theme, ThemeMode::Light);
         assert_eq!(normalized.shortcut, shortcut::DEFAULT_SHORTCUT);
+        assert_eq!(normalized.repeat_shortcut, "F8");
     }
 
     #[test]

@@ -1,4 +1,5 @@
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+// Serialized for the pinned area kept in settings.json.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Rect {
     pub(crate) x: i64,
     pub(crate) y: i64,
@@ -22,6 +23,15 @@ impl Rect {
 
     fn bottom(&self) -> i64 {
         self.y + self.height
+    }
+
+    /// The overlapping part, or `None` when the rectangles share no area.
+    pub(crate) fn intersection(&self, other: Rect) -> Option<Rect> {
+        let left = self.x.max(other.x);
+        let top = self.y.max(other.y);
+        let right = self.right().min(other.right());
+        let bottom = self.bottom().min(other.bottom());
+        (right > left && bottom > top).then(|| Rect::new(left, top, right - left, bottom - top))
     }
 
     pub(crate) fn intersects(&self, other: Rect) -> bool {
@@ -183,6 +193,20 @@ mod tests {
 
         assert!(monitor.intersects(rect(-500, 200, 400, 300)));
         assert!(!monitor.intersects(rect(0, 0, 100, 100)));
+    }
+
+    #[test]
+    fn intersection_clips_to_the_shared_part() {
+        let monitor = rect(-1920, 0, 1920, 1080);
+        assert_eq!(
+            rect(-100, 1000, 300, 200).intersection(monitor),
+            Some(rect(-100, 1000, 100, 80))
+        );
+        assert_eq!(rect(0, 0, 10, 10).intersection(monitor), None);
+        assert_eq!(
+            rect(-10, 0, 10, 10).intersection(monitor),
+            Some(rect(-10, 0, 10, 10))
+        );
     }
 
     #[test]

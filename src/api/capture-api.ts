@@ -23,6 +23,7 @@ export const defaultSettings: AppSettings = {
   languages: { source: "en", target: "uk" },
   theme: "system",
   shortcut: "Ctrl+Shift+L",
+  repeatShortcut: "Ctrl+Shift+K",
   engine: { kind: "builtinGpu", customUrl: "", extraParams: "" },
   // True until Rust says otherwise, so people who already set the app up never see the welcome screen flash.
   onboarded: true,

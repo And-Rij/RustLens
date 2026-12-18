@@ -49,6 +49,8 @@ export type AppSettings = {
 	languages: TranslationLanguages,
 	theme: ThemeMode,
 	shortcut: string,
+	/**  Captures the last selected area again, without selecting. */
+	repeatShortcut: string,
 	engine: TranslationEngine,
 	/**  The welcome screen was finished; until then the main window shows it instead of the app. */
 	onboarded: boolean,

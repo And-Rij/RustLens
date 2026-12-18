@@ -130,10 +130,10 @@ pub fn run() {
         .manage(builtin_server::BuiltinServers::default())
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
-                .with_handler(|app, _shortcut, event| {
+                .with_handler(|app, shortcut, event| {
                     if event.state() == ShortcutState::Pressed {
                         // The handler runs on the event thread: only start the work here.
-                        tray::trigger_capture(app);
+                        tray::trigger_capture(app, shortcut::action(app, shortcut));
                     }
                 })
                 .build(),
@@ -143,9 +143,15 @@ pub fn run() {
         .setup(move |app| {
             let mut initial_settings = settings::load_or_default(app.handle());
             settings::apply_theme(app.handle(), initial_settings.theme);
-            let active_shortcut =
-                shortcut::register_initial(app.handle(), &initial_settings.shortcut);
+            let (active_shortcut, repeat_shortcut) = shortcut::register_initial(
+                app.handle(),
+                &initial_settings.shortcut,
+                &initial_settings.repeat_shortcut,
+            );
             initial_settings.shortcut = active_shortcut.clone();
+            initial_settings.repeat_shortcut = repeat_shortcut;
+            app.state::<CaptureState>()
+                .set_pinned_area(settings::load_pinned_area(app.handle()));
             builtin_server::prewarm(app.handle(), initial_settings.engine.kind);
             app.manage(settings::SettingsState::new(initial_settings));
             app.manage(translation::TranslationClient::new()?);

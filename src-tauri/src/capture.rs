@@ -22,6 +22,8 @@ pub(crate) const MAIN_LABEL: &str = "main";
 const FRAME_CLOSED: &str = "Кадр уже закрито. Почніть виділення знову.";
 const CAPTURE_FAILED: &str =
     "Не вдалося захопити екран. Спробуйте віконний або borderless режим гри.";
+const BLANK_FRAME: &str =
+    "Кадр порожній. Схоже, гра в ексклюзивному повноекранному режимі — перемкніть її у віконний.";
 
 fn capture_failed(error: impl std::fmt::Display) -> String {
     log::error!("Screen capture failed: {error}");
@@ -78,9 +80,21 @@ pub struct CaptureState {
     session: Mutex<CaptureSession>,
     main_was_hidden: AtomicBool,
     result_was_visible: AtomicBool,
+    /// The last selected screen area, captured again by the repeat shortcut.
+    pinned_area: Mutex<Option<Rect>>,
 }
 
 impl CaptureState {
+    pub(crate) fn set_pinned_area(&self, area: Option<Rect>) {
+        if let Ok(mut pinned) = self.pinned_area.lock() {
+            *pinned = area;
+        }
+    }
+
+    fn pinned_area(&self) -> Option<Rect> {
+        self.pinned_area.lock().ok().and_then(|pinned| *pinned)
+    }
+
     fn set_main_was_hidden(&self, hidden: bool) {
         self.main_was_hidden.store(hidden, Ordering::SeqCst);
     }
@@ -311,7 +325,27 @@ pub async fn submit_selection(
 
     state.clear_frame();
     overlay::close(app);
+    pin_area(app, &state, screen_rect);
+    present_fragment(app, &state, screen_rect);
+    state.end();
 
+    Ok(())
+}
+
+/// Every selection becomes the pinned area; it is saved so it survives a restart.
+fn pin_area(app: &AppHandle, state: &CaptureState, area: Rect) {
+    state.set_pinned_area(Some(area));
+    let app = app.clone();
+    // A failed save only costs the area after a restart; the selection itself already worked.
+    spawn_blocking(move || {
+        if let Err(error) = crate::settings::save_pinned_area(&app, area) {
+            log::error!("Failed to save the pinned area: {error}");
+        }
+    });
+}
+
+/// Shows the stored fragment next to its place on screen, or in the main window as a fallback.
+fn present_fragment(app: &AppHandle, state: &CaptureState, screen_rect: Rect) {
     let main = app.get_webview_window(MAIN_LABEL);
     if let Some(main) = &main
         && state.main_was_hidden()
@@ -331,10 +365,6 @@ pub async fn submit_selection(
             let _ = app.emit_to(MAIN_LABEL, "fragment-ready", ());
         }
     }
-
-    state.end();
-
-    Ok(())
 }
 
 #[tauri::command]
@@ -374,26 +404,135 @@ pub(crate) async fn begin_capture(app: &AppHandle) -> Result<(), String> {
     result
 }
 
-async fn capture_into_state(app: &AppHandle, state: &CaptureState) -> Result<(), String> {
+/// Captures the pinned area again and shows it like a fresh selection. Without an area, or once
+/// it is off every monitor, the selection overlay opens instead and its area becomes pinned.
+pub(crate) async fn repeat_capture(app: &AppHandle) -> Result<(), String> {
+    let state = app.state::<CaptureState>();
+    let Some(area) = state.pinned_area() else {
+        return begin_capture(app).await;
+    };
+    let Some(session_id) = state.try_begin() else {
+        return Ok(());
+    };
+
+    let captured = capture_area(app, &state, area).await;
+    // No overlay and no readiness timer here, so nothing else can finish this session.
+    state.try_finish(session_id);
+    match captured {
+        Ok(Some((image, screen_rect))) => {
+            if let Err(error) = state.store_fragment(image, screen_rect) {
+                discard_capture(app, &state);
+                return Err(error);
+            }
+            present_fragment(app, &state, screen_rect);
+            state.end();
+            Ok(())
+        }
+        Ok(None) => {
+            discard_capture(app, &state);
+            begin_capture(app).await
+        }
+        Err(error) => {
+            discard_capture(app, &state);
+            Err(error)
+        }
+    }
+}
+
+/// The area's pixels and their screen bounds; `None` when no monitor shows the area any more.
+async fn capture_area(
+    app: &AppHandle,
+    state: &CaptureState,
+    area: Rect,
+) -> Result<Option<(RgbaImage, Rect)>, String> {
+    let center = (
+        (area.x + area.width / 2) as i32,
+        (area.y + area.height / 2) as i32,
+    );
+    // A failed lookup means the monitor layout changed since the area was selected.
+    let Ok(monitor) = monitor_rect_at(center) else {
+        return Ok(None);
+    };
+    let Some(area) = area
+        .intersection(monitor)
+        .filter(|area| area.width >= 4 && area.height >= 4)
+    else {
+        return Ok(None);
+    };
+
+    let mut faded = hide_main_over(app, state, area)?;
+    // Unlike a selection, a result window beside the area may stay: only one over it would be captured.
+    if let Some(result) = app.get_webview_window(result_window::LABEL)
+        && result.is_visible().map_err(capture_failed)?
+        && window_rect(&result)?.intersects(area)
+    {
+        result.hide().map_err(capture_failed)?;
+        state.result_was_visible.store(true, Ordering::SeqCst);
+        faded = true;
+    }
+    if faded {
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+
+    let frame = spawn_blocking(move || capture_monitor_at(center))
+        .await
+        .map_err(capture_failed)??;
+    if is_blank(&frame) {
+        return Err(BLANK_FRAME.into());
+    }
+
+    let origin = (i64::from(frame.origin.0), i64::from(frame.origin.1));
+    let local = Rect::new(
+        area.x - origin.0,
+        area.y - origin.1,
+        area.width,
+        area.height,
+    )
+    .intersection(Rect::new(0, 0, frame.width.into(), frame.height.into()))
+    .ok_or_else(|| capture_failed("the pinned area is outside the captured frame"))?;
+    let image = image::imageops::crop_imm(
+        &frame.image,
+        local.x as u32,
+        local.y as u32,
+        local.width as u32,
+        local.height as u32,
+    )
+    .to_image();
+
+    Ok(Some((
+        image,
+        Rect::new(
+            local.x + origin.0,
+            local.y + origin.1,
+            local.width,
+            local.height,
+        ),
+    )))
+}
+
+/// Hides the main window if it would appear in `region` of the frame; returns whether it did.
+fn hide_main_over(app: &AppHandle, state: &CaptureState, region: Rect) -> Result<bool, String> {
     let main = app
         .get_webview_window(MAIN_LABEL)
         .ok_or("Головне вікно недоступне.")?;
+    let visible = main.is_visible().map_err(capture_failed)?
+        && !main.is_minimized().map_err(capture_failed)?;
+    if !(visible && window_rect(&main)?.intersects(region)) {
+        return Ok(false);
+    }
 
+    main.hide().map_err(capture_failed)?;
+    // Only a window we hid comes back: refocusing one left on another monitor takes focus from the game.
+    state.set_main_was_hidden(true);
+    Ok(true)
+}
+
+async fn capture_into_state(app: &AppHandle, state: &CaptureState) -> Result<(), String> {
     let cursor = app.cursor_position().map_err(capture_failed)?;
     let point = (cursor.x as i32, cursor.y as i32);
 
     let monitor = monitor_rect_at(point)?;
-    let visible = main.is_visible().map_err(capture_failed)?
-        && !main.is_minimized().map_err(capture_failed)?;
-
-    // Hiding is only needed when our window can actually appear in this monitor's frame.
-    let needs_hide = visible && window_rect(&main)?.intersects(monitor);
-
-    if needs_hide {
-        main.hide().map_err(capture_failed)?;
-        // Only a window we hid comes back: refocusing one left on another monitor takes focus from the game.
-        state.set_main_was_hidden(true);
-    }
+    let needs_hide = hide_main_over(app, state, monitor)?;
 
     let mut result_overlaps_monitor = false;
     if let Some(result) = app.get_webview_window(result_window::LABEL)
@@ -414,9 +553,7 @@ async fn capture_into_state(app: &AppHandle, state: &CaptureState) -> Result<(),
         .map_err(capture_failed)??;
 
     if is_blank(&frame) {
-        return Err(
-            "Кадр порожній. Схоже, гра в ексклюзивному повноекранному режимі — перемкніть її у віконний.".into(),
-        );
+        return Err(BLANK_FRAME.into());
     }
 
     let (origin, width, height) = (frame.origin, frame.width, frame.height);

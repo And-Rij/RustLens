@@ -6,7 +6,7 @@ use tauri::{
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
 };
 
-use crate::capture;
+use crate::{capture, shortcut::ShortcutAction};
 
 const TRAY_ID: &str = "rustlens-tray";
 const MENU_SHOW_ID: &str = "show";
@@ -27,11 +27,15 @@ pub(crate) fn show_main(app: &AppHandle) {
     }
 }
 
-pub(crate) fn trigger_capture(app: &AppHandle) {
+pub(crate) fn trigger_capture(app: &AppHandle, action: ShortcutAction) {
     // Runs off the shortcut/menu callback thread and surfaces failures if main was hidden.
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        if let Err(error) = capture::begin_capture(&app).await {
+        let result = match action {
+            ShortcutAction::Capture => capture::begin_capture(&app).await,
+            ShortcutAction::Repeat => capture::repeat_capture(&app).await,
+        };
+        if let Err(error) = result {
             show_main(&app);
             let _ = app.emit_to(capture::MAIN_LABEL, "capture-error", error);
         }
@@ -81,7 +85,7 @@ pub(crate) fn setup(app: &AppHandle, shortcut: &str) -> tauri::Result<()> {
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id().as_ref() {
             MENU_SHOW_ID => show_main(app),
-            MENU_CAPTURE_ID => trigger_capture(app),
+            MENU_CAPTURE_ID => trigger_capture(app, ShortcutAction::Capture),
             MENU_QUIT_ID => quit(app),
             _ => {}
         })

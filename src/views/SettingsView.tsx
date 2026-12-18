@@ -1,4 +1,4 @@
-import { Keyboard, Monitor, Moon, Palette, Sun } from "lucide-react";
+import { Keyboard, Monitor, Moon, Palette, Repeat, Sun } from "lucide-react";
 import {
   Item,
   ItemActions,
@@ -80,6 +80,22 @@ export default function SettingsView({
                 value={settings.shortcut}
                 defaultShortcut={defaultSettings.shortcut}
                 onChange={(shortcut) => onChange({ ...settings, shortcut })}
+              />
+            </ItemActions>
+          </Item>
+          <Item variant="outline">
+            <ItemMedia variant="icon">
+              <Repeat aria-hidden="true" />
+            </ItemMedia>
+            <ItemContent>
+              <ItemTitle>Повтор області</ItemTitle>
+              <ItemDescription>Перекладає останню виділену область без нового виділення.</ItemDescription>
+            </ItemContent>
+            <ItemActions>
+              <ShortcutControl
+                value={settings.repeatShortcut}
+                defaultShortcut={defaultSettings.repeatShortcut}
+                onChange={(repeatShortcut) => onChange({ ...settings, repeatShortcut })}
               />
             </ItemActions>
           </Item>
