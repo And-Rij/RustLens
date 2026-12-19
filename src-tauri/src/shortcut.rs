@@ -8,7 +8,7 @@ use tauri::{AppHandle, Manager, State};
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut};
 
 pub(crate) const DEFAULT_SHORTCUT: &str = "Ctrl+Shift+L";
-pub(crate) const DEFAULT_REPEAT_SHORTCUT: &str = "Ctrl+Shift+K";
+pub(crate) const DEFAULT_REPEAT_SHORTCUT: &str = "Ctrl+Shift+J";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ShortcutAction {
@@ -143,7 +143,7 @@ pub(crate) fn register_initial(app: &AppHandle, capture: &str, repeat: &str) -> 
         parse_allowed(capture).map_or_else(|_| DEFAULT_SHORTCUT.to_string(), |(_, name)| name);
     let repeat = parse_pair(&capture, repeat)
         .map(|(_, repeat)| repeat)
-        // An unusable or clashing saved key (e.g. the selection key moved to Ctrl+Shift+K before
+        // An unusable or clashing saved key (e.g. the selection key moved to Ctrl+Shift+J before
         // repeating existed) falls back to a default the selection key does not use.
         .or_else(|_| parse_pair(&capture, DEFAULT_REPEAT_SHORTCUT).map(|(_, repeat)| repeat))
         .unwrap_or_else(|_| DEFAULT_SHORTCUT.to_string());
