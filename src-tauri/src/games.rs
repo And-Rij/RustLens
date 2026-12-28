@@ -259,6 +259,7 @@ mod tests {
     fn word(id: u32, source: &str, translation: &str, context: &str) -> HistoryEntry {
         HistoryEntry {
             word: Some(WordDetails {
+                lemma: source.into(),
                 meaning: format!("meaning of {source}"),
                 examples: Vec::new(),
                 context: context.into(),

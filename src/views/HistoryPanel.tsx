@@ -4,6 +4,7 @@ import {
   useCallback,
   useEffect,
   useEffectEvent,
+  useId,
   useOptimistic,
   useRef,
   useState,
@@ -15,6 +16,7 @@ import {
   BookmarkCheck,
   Download,
   FolderOpen,
+  Pencil,
   RefreshCw,
   Trash2,
 } from "lucide-react";
@@ -26,8 +28,15 @@ import {
   onHistoryUpdated,
   revealLastExport,
   setHistoryExportMark,
+  updateHistoryEntry,
 } from "@/api/capture-api";
-import type { ExportResult, HistoryEntry, HistoryPage, WordDetails } from "@/bindings";
+import type {
+  ExportResult,
+  HistoryEdit,
+  HistoryEntry,
+  HistoryPage,
+  WordDetails,
+} from "@/bindings";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -46,8 +55,10 @@ import {
   EmptyHeader,
   EmptyTitle,
 } from "@/components/ui/empty";
+import { Field, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Separator } from "@/components/ui/separator";
+import { Textarea } from "@/components/ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { useTauriEvent } from "@/hooks/use-tauri-event";
 
@@ -420,6 +431,14 @@ function HistoryRow({
   const [removing, setRemoving] = useOptimistic(false);
   const [pending, startRowTransition] = useTransition();
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const editButtonRef = useRef<HTMLButtonElement>(null);
+
+  function finishEditing(updated: HistoryEntry | null) {
+    setEditing(false);
+    if (updated) startTransition(() => onChanged(updated));
+    editButtonRef.current?.focus();
+  }
 
   function toggleExportMark() {
     const marked = !shown.markedForExport;
@@ -484,6 +503,18 @@ function HistoryRow({
               )}
               {shown.markedForExport ? "В експорті" : "До експорту"}
             </Button>
+            <Button
+              ref={editButtonRef}
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              aria-label="Редагувати запис"
+              title="Редагувати запис"
+              disabled={pending}
+              onClick={() => setEditing(true)}
+            >
+              <Pencil aria-hidden="true" />
+            </Button>
             {confirmDelete ? (
               <Button
                 type="button"
@@ -518,7 +549,9 @@ function HistoryRow({
             )}
           </div>
         </div>
-        {shown.word ? (
+        {editing ? (
+          <HistoryEditForm entry={shown} onDone={finishEditing} />
+        ) : shown.word ? (
           <WordDetailsView entry={shown} word={shown.word} />
         ) : (
           <>
@@ -543,6 +576,11 @@ function WordDetailsView({ entry, word }: { entry: HistoryEntry; word: WordDetai
     <>
       <p className="text-sm font-semibold">
         <span lang={entry.sourceLang}>{entry.sourceText}</span>
+        {word.lemma.toLocaleLowerCase() !== entry.sourceText.toLocaleLowerCase() ? (
+          <span lang={entry.sourceLang} title="Словникова форма" className="font-normal">
+            {" "}({word.lemma})
+          </span>
+        ) : null}
         {entry.translatedText ? (
           <span lang={entry.targetLang} className="font-normal text-muted-foreground">
             {" "}— {entry.translatedText}
@@ -569,5 +607,116 @@ function WordDetailsView({ entry, word }: { entry: HistoryEntry; word: WordDetai
         </p>
       ) : null}
     </>
+  );
+}
+
+/** Fields are uncontrolled: the row keeps showing the saved entry until Rust confirms the edit. */
+function HistoryEditForm({
+  entry,
+  onDone,
+}: {
+  entry: HistoryEntry;
+  onDone: (updated: HistoryEntry | null) => void;
+}) {
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const id = useId();
+  const word = entry.word;
+
+  async function save(form: HTMLFormElement) {
+    const data = new FormData(form);
+    const text = (name: string) => String(data.get(name) ?? "");
+    const edit: HistoryEdit = {
+      sourceText: text("source"),
+      translatedText: text("translation"),
+      word: word
+        ? {
+            lemma: text("lemma"),
+            meaning: text("meaning"),
+            examples: text("examples").split("\n"),
+            context: text("context"),
+          }
+        : null,
+    };
+    setSaving(true);
+    setError(null);
+    try {
+      onDone(await updateHistoryEntry(entry.id, edit));
+    } catch (reason: unknown) {
+      setError(errorMessage(reason));
+      setSaving(false);
+    }
+  }
+
+  const field = (name: string, label: string, value: string, lang: string, multiline = false) => (
+    <Field>
+      <FieldLabel htmlFor={`${id}-${name}`}>{label}</FieldLabel>
+      {multiline ? (
+        <Textarea
+          id={`${id}-${name}`}
+          name={name}
+          lang={lang}
+          defaultValue={value}
+          autoFocus={name === "source"}
+        />
+      ) : (
+        <Input
+          id={`${id}-${name}`}
+          name={name}
+          lang={lang}
+          defaultValue={value}
+          autoFocus={name === "source"}
+        />
+      )}
+    </Field>
+  );
+
+  return (
+    <form
+      aria-label="Редагування запису"
+      className="flex flex-col gap-4"
+      onSubmit={(event) => {
+        event.preventDefault();
+        void save(event.currentTarget);
+      }}
+      onKeyDown={(event) => {
+        if (event.key === "Escape") {
+          event.preventDefault();
+          onDone(null);
+        } else if (event.key === "Enter" && event.ctrlKey) {
+          event.preventDefault();
+          event.currentTarget.requestSubmit();
+        }
+      }}
+    >
+      <fieldset disabled={saving} className="contents">
+        <FieldGroup>
+          {word ? (
+            <>
+              {field("source", "Слово з рядка", entry.sourceText, entry.sourceLang)}
+              {field("lemma", "Словникова форма", word.lemma, entry.sourceLang)}
+              {field("translation", "Переклад", entry.translatedText, entry.targetLang)}
+              {field("meaning", "Значення", word.meaning, entry.sourceLang, true)}
+              {field("examples", "Приклади, по одному в рядку", word.examples.join("\n"), entry.sourceLang, true)}
+              {field("context", "Рядок із гри", word.context, entry.sourceLang, true)}
+            </>
+          ) : (
+            <>
+              {field("source", "Оригінал", entry.sourceText, entry.sourceLang, true)}
+              {field("translation", "Переклад", entry.translatedText, entry.targetLang, true)}
+            </>
+          )}
+        </FieldGroup>
+        {error ? <FieldError>{error}</FieldError> : null}
+        <div className="flex gap-2">
+          <Button type="submit" size="sm">
+            {saving ? "Зберігаємо…" : "Зберегти"}
+          </Button>
+          <Button type="button" variant="outline" size="sm" onClick={() => onDone(null)}>
+            Скасувати
+          </Button>
+        </div>
+      </fieldset>
+    </form>
   );
 }

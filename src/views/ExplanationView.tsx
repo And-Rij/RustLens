@@ -123,6 +123,11 @@ function ExplanationItemView({
       <div className="flex items-start justify-between gap-2">
         <h3 className="text-sm font-semibold">
           <span lang={source}>{item.phrase}</span>
+          {item.lemma && item.lemma.toLocaleLowerCase() !== item.phrase.toLocaleLowerCase() ? (
+            <span lang={source} title="Словникова форма" className="font-normal">
+              {" "}({item.lemma})
+            </span>
+          ) : null}
           {item.translation ? (
             <span lang={target} className="font-normal text-muted-foreground">
               {" "}— {item.translation}

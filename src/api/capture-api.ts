@@ -11,6 +11,7 @@ import {
   type FramePreview,
   type GameMode,
   type GameQuestion,
+  type HistoryEdit,
   type HistoryEntry,
   type HistoryPage,
   type TranslationEngine,
@@ -201,6 +202,10 @@ export function setHistoryExportMark(
   marked: boolean,
 ): Promise<HistoryEntry> {
   return unwrap(commands.setHistoryExportMark(id, marked));
+}
+
+export function updateHistoryEntry(id: number, edit: HistoryEdit): Promise<HistoryEntry> {
+  return unwrap(commands.updateHistoryEntry(id, edit));
 }
 
 export function deleteHistoryEntry(id: number): Promise<null> {

@@ -36,6 +36,7 @@ export const commands = {
 	newGameRound: (mode: GameMode) => typedError<GameQuestion[], string>(__TAURI_INVOKE("new_game_round", { mode })),
 	listHistory: (query: string | null, exportOnly: boolean | null, limit: number | null) => typedError<HistoryPage, string>(__TAURI_INVOKE("list_history", { query, exportOnly, limit })),
 	setHistoryExportMark: (id: number, marked: boolean) => typedError<HistoryEntry, string>(__TAURI_INVOKE("set_history_export_mark", { id, marked })),
+	updateHistoryEntry: (id: number, edit: HistoryEdit) => typedError<HistoryEntry, string>(__TAURI_INVOKE("update_history_entry", { id, edit })),
 	deleteHistoryEntry: (id: number) => typedError<null, string>(__TAURI_INVOKE("delete_history_entry", { id })),
 	exportAnkiTsv: () => typedError<ExportResult, string>(__TAURI_INVOKE("export_anki_tsv")),
 	revealLastExport: () => typedError<null, string>(__TAURI_INVOKE("reveal_last_export")),
@@ -93,6 +94,8 @@ export type Explanation = {
 
 export type ExplanationItem = {
 	phrase: string,
+	/**  Dictionary form of the phrase; cloud models may leave it out. */
+	lemma?: string,
 	meaning: string,
 	translation: string,
 	examples: string[],
@@ -131,6 +134,16 @@ export type GameQuestion = {
 	/**  Empty when the answer is typed. */
 	options: string[],
 	answer: string,
+};
+
+/**
+ *  What the History screen sends after editing a row: the texts of a phrase, plus the word
+ *  fields for an explained word.
+ */
+export type HistoryEdit = {
+	sourceText: string,
+	translatedText: string,
+	word: WordDetails | null,
 };
 
 export type HistoryEntry = {
@@ -187,8 +200,13 @@ export type TranslationResult = {
 	historyError: string | null,
 };
 
-/**  An explained word: `source_text` holds the word, `translated_text` its short translation. */
+/**
+ *  An explained word: `source_text` holds the word as it stood in the line, `translated_text`
+ *  its short translation. Also the edited word fields sent back by the History screen.
+ */
 export type WordDetails = {
+	/**  Dictionary form ("flicker" for "flickered"); the word itself for words saved before it was asked for. */
+	lemma: string,
 	meaning: string,
 	examples: string[],
 	/**  The recognized line the word was explained in. */

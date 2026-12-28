@@ -2,24 +2,27 @@ use std::{fs, path::Path, sync::Mutex};
 use tauri_plugin_log::log;
 
 use rusqlite::{Connection, Row, TransactionBehavior};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, WebviewWindow, async_runtime::spawn_blocking};
 
 use crate::{capture::MAIN_LABEL, result_window};
 
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 4;
 const DB_FILE_NAME: &str = "history.sqlite3";
 const DEFAULT_HISTORY_LIMIT: u32 = 100;
 const MAX_HISTORY_LIMIT: u32 = 1000;
 const HISTORY_ENTRY_UPDATED_EVENT: &str = "history-entry-updated";
 /// Column order must match `row_to_entry`.
 const ENTRY_COLUMNS: &str = "id, source_text, translated_text, source_lang, target_lang, \
-     created_at, marked_for_export, meaning, examples, context";
+     created_at, marked_for_export, meaning, examples, context, lemma";
 
-/// An explained word: `source_text` holds the word, `translated_text` its short translation.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
+/// An explained word: `source_text` holds the word as it stood in the line, `translated_text`
+/// its short translation. Also the edited word fields sent back by the History screen.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct WordDetails {
+    /// Dictionary form ("flicker" for "flickered"); the word itself for words saved before it was asked for.
+    pub(crate) lemma: String,
     pub(crate) meaning: String,
     pub(crate) examples: Vec<String>,
     /// The recognized line the word was explained in.
@@ -85,9 +88,14 @@ fn db_error(context: &str, error: impl std::fmt::Display, message: &str) -> Stri
 }
 
 fn row_to_entry(row: &Row<'_>) -> rusqlite::Result<HistoryEntry> {
+    let source_text: String = row.get(1)?;
     let meaning: Option<String> = row.get(7)?;
     let word = match meaning {
         Some(meaning) => Some(WordDetails {
+            lemma: row
+                .get::<_, Option<String>>(10)?
+                .filter(|lemma| !lemma.is_empty())
+                .unwrap_or_else(|| source_text.clone()),
             meaning,
             examples: split_examples(&row.get::<_, Option<String>>(8)?.unwrap_or_default()),
             context: row.get::<_, Option<String>>(9)?.unwrap_or_default(),
@@ -96,7 +104,7 @@ fn row_to_entry(row: &Row<'_>) -> rusqlite::Result<HistoryEntry> {
     };
     Ok(HistoryEntry {
         id: row.get(0)?,
-        source_text: row.get(1)?,
+        source_text,
         translated_text: row.get(2)?,
         source_lang: row.get(3)?,
         target_lang: row.get(4)?,
@@ -235,6 +243,20 @@ pub(crate) fn open_history(path: &Path) -> Result<Connection, String> {
         })?;
     }
 
+    if version < 4 {
+        tx.execute_batch(
+            "ALTER TABLE translations ADD COLUMN lemma TEXT;
+             PRAGMA user_version = 4;",
+        )
+        .map_err(|error| {
+            db_error(
+                "Could not migrate history database to v4",
+                error,
+                "Не вдалося оновити таблицю історії перекладів.",
+            )
+        })?;
+    }
+
     tx.commit().map_err(|error| {
         db_error(
             "Could not commit history migration",
@@ -288,6 +310,8 @@ pub(crate) fn insert_translation(
 /// A word to save: what the explanation model returned for one item.
 pub(crate) struct NewWord {
     pub(crate) word: String,
+    /// Empty when the model gave none; the word itself is stored then.
+    pub(crate) lemma: String,
     pub(crate) translation: String,
     pub(crate) meaning: String,
     pub(crate) examples: Vec<String>,
@@ -322,6 +346,9 @@ pub(crate) fn save_words(
             continue;
         }
         let examples = join_examples(&word.examples);
+        let lemma = Some(word.lemma.trim())
+            .filter(|lemma| !lemma.is_empty())
+            .unwrap_or(text);
         let params = (
             text,
             translation,
@@ -330,12 +357,13 @@ pub(crate) fn save_words(
             meaning,
             &examples,
             context,
+            lemma,
         );
         let updated = tx
             .query_row(
                 &format!(
                     "UPDATE translations
-                     SET translated_text = ?2, meaning = ?5, examples = ?6
+                     SET translated_text = ?2, meaning = ?5, examples = ?6, lemma = ?8
                      WHERE id = (
                          SELECT id FROM translations
                          WHERE meaning IS NOT NULL AND source_text = ?1 AND context = ?7
@@ -360,8 +388,8 @@ pub(crate) fn save_words(
                     &format!(
                         "INSERT INTO translations
                              (source_text, translated_text, source_lang, target_lang,
-                              meaning, examples, context)
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                              meaning, examples, context, lemma)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
                          RETURNING {ENTRY_COLUMNS}"
                     ),
                     params,
@@ -433,6 +461,82 @@ pub(crate) fn clear_export_marks(
     }
     tx.commit().map_err(failed)?;
     Ok(cleared)
+}
+
+/// What the History screen sends after editing a row: the texts of a phrase, plus the word
+/// fields for an explained word.
+#[derive(Debug, Clone, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct HistoryEdit {
+    pub(crate) source_text: String,
+    pub(crate) translated_text: String,
+    pub(crate) word: Option<WordDetails>,
+}
+
+/// A phrase stays a phrase and a word a word: the kind decides which columns the edit may set.
+pub(crate) fn update_translation(
+    conn: &Connection,
+    id: u32,
+    edit: &HistoryEdit,
+) -> Result<HistoryEntry, String> {
+    let source_text = edit.source_text.trim();
+    let translated_text = edit.translated_text.trim();
+    if source_text.is_empty() {
+        return Err("Оригінал не може бути порожнім.".into());
+    }
+    let id = i64::from(id);
+    let result = match &edit.word {
+        None => {
+            if translated_text.is_empty() {
+                return Err("Переклад не може бути порожнім.".into());
+            }
+            conn.query_row(
+                &format!(
+                    "UPDATE translations SET source_text = ?2, translated_text = ?3
+                     WHERE id = ?1 AND meaning IS NULL
+                     RETURNING {ENTRY_COLUMNS}"
+                ),
+                (id, source_text, translated_text),
+                row_to_entry,
+            )
+        }
+        Some(word) => {
+            let meaning = word.meaning.trim();
+            if meaning.is_empty() {
+                return Err("Значення слова не може бути порожнім.".into());
+            }
+            let lemma = Some(word.lemma.trim())
+                .filter(|lemma| !lemma.is_empty())
+                .unwrap_or(source_text);
+            conn.query_row(
+                &format!(
+                    "UPDATE translations
+                     SET source_text = ?2, translated_text = ?3, lemma = ?4, meaning = ?5,
+                         examples = ?6, context = ?7
+                     WHERE id = ?1 AND meaning IS NOT NULL
+                     RETURNING {ENTRY_COLUMNS}"
+                ),
+                (
+                    id,
+                    source_text,
+                    translated_text,
+                    lemma,
+                    meaning,
+                    join_examples(&word.examples),
+                    word.context.trim(),
+                ),
+                row_to_entry,
+            )
+        }
+    };
+    result.map_err(|error| match error {
+        rusqlite::Error::QueryReturnedNoRows => "Запис в історії не знайдено.".to_string(),
+        other => db_error(
+            "Could not update history entry",
+            other,
+            "Не вдалося зберегти зміни запису.",
+        ),
+    })
 }
 
 pub(crate) fn delete_translation(conn: &Connection, id: u32) -> Result<(), String> {
@@ -771,6 +875,27 @@ pub(crate) async fn set_history_export_mark(
 
 #[tauri::command]
 #[specta::specta]
+pub(crate) async fn update_history_entry(
+    window: WebviewWindow,
+    id: u32,
+    edit: HistoryEdit,
+) -> Result<HistoryEntry, String> {
+    if window.label() != MAIN_LABEL {
+        return Err("Редагування записів недоступне у цьому вікні.".into());
+    }
+
+    let entry = run_db(
+        window.app_handle().clone(),
+        "Не вдалося зберегти зміни запису.",
+        move |conn| update_translation(conn, id, &edit),
+    )
+    .await?;
+    notify_entries_updated(window.app_handle(), std::slice::from_ref(&entry));
+    Ok(entry)
+}
+
+#[tauri::command]
+#[specta::specta]
 pub(crate) async fn delete_history_entry(window: WebviewWindow, id: u32) -> Result<(), String> {
     if window.label() != MAIN_LABEL {
         return Err("Видалення записів недоступне у цьому вікні.".into());
@@ -855,7 +980,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 3);
+        assert_eq!(version, SCHEMA_VERSION);
 
         let mut stmt = conn.prepare("PRAGMA table_info(translations)").unwrap();
         let columns: Vec<String> = stmt
@@ -877,6 +1002,7 @@ mod tests {
                 "meaning",
                 "examples",
                 "context",
+                "lemma",
             ]
         );
     }
@@ -898,7 +1024,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 3);
+        assert_eq!(version, SCHEMA_VERSION);
 
         let translated: String = conn
             .query_row(
@@ -911,7 +1037,7 @@ mod tests {
     }
 
     #[test]
-    fn open_history_migrates_v1_database_to_v3_preserving_rows() {
+    fn open_history_migrates_v1_database_to_v4_preserving_rows() {
         let temp = TempDb::new();
         fs::create_dir_all(&temp.dir).unwrap();
         {
@@ -936,7 +1062,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 3);
+        assert_eq!(version, 4);
 
         let page = list_translations(&conn, None, false, 10).unwrap();
         assert_eq!(page.entries.len(), 1);
@@ -944,6 +1070,20 @@ mod tests {
         assert!(!page.entries[0].marked_for_export);
         assert_eq!(page.entries[0].word, None);
         assert_eq!(page.export_total, 0);
+
+        // A word explained before v4 has no lemma; the word itself stands in.
+        conn.execute_batch(
+            "INSERT INTO translations (source_text, translated_text, source_lang, target_lang, meaning)
+             VALUES ('wits', 'кмітливість', 'en', 'uk', 'Cleverness.');",
+        )
+        .unwrap();
+        let page = list_translations(&conn, None, false, 10).unwrap();
+        let word = page
+            .entries
+            .iter()
+            .find_map(|entry| entry.word.as_ref())
+            .unwrap();
+        assert_eq!(word.lemma, "wits");
     }
 
     #[test]
@@ -951,7 +1091,7 @@ mod tests {
         let temp = TempDb::new();
         {
             let conn = open_history(&temp.path).unwrap();
-            conn.execute_batch("PRAGMA user_version = 4;").unwrap();
+            conn.execute_batch("PRAGMA user_version = 5;").unwrap();
         }
 
         let result = open_history(&temp.path);
@@ -964,6 +1104,7 @@ mod tests {
         let conn = open_history(&temp.path).unwrap();
         let word = |translation: &str| NewWord {
             word: " wits ".into(),
+            lemma: String::new(),
             translation: translation.into(),
             meaning: "Your ability to think quickly.".into(),
             examples: vec![
@@ -1074,6 +1215,104 @@ mod tests {
         let remaining = list_export_translations(&conn).unwrap();
         assert_eq!(remaining.len(), 1);
         assert_eq!(remaining[0].id, marked_later.id);
+    }
+
+    #[test]
+    fn save_words_stores_the_dictionary_form_or_falls_back_to_the_word() {
+        let temp = TempDb::new();
+        let conn = open_history(&temp.path).unwrap();
+        let word = |word: &str, lemma: &str| NewWord {
+            word: word.into(),
+            lemma: lemma.into(),
+            translation: "мерехтіти".into(),
+            meaning: "To shine unsteadily.".into(),
+            examples: Vec::new(),
+        };
+        let line = "The lantern flickered in the fog.";
+        let saved = save_words(
+            &conn,
+            &[word("flickered", " flicker "), word("fog", "")],
+            line,
+            "en",
+            "uk",
+        )
+        .unwrap();
+        let lemmas: Vec<_> = saved
+            .iter()
+            .map(|entry| entry.word.as_ref().unwrap().lemma.as_str())
+            .collect();
+        assert_eq!(lemmas, ["flicker", "fog"]);
+    }
+
+    #[test]
+    fn update_translation_edits_a_phrase_or_a_word_but_never_turns_one_into_the_other() {
+        let temp = TempDb::new();
+        let conn = open_history(&temp.path).unwrap();
+        let phrase = insert_translation(&conn, "scçut", "розвідник", "en", "uk").unwrap();
+        let word = save_words(
+            &conn,
+            &[NewWord {
+                word: "flickered".into(),
+                lemma: "flicker".into(),
+                translation: "мерехтів".into(),
+                meaning: "Shone unsteadily.".into(),
+                examples: vec!["It flickered.".into()],
+            }],
+            "The lantern flickerd in the fog.",
+            "en",
+            "uk",
+        )
+        .unwrap()
+        .remove(0);
+
+        let edit = |source: &str, translation: &str, word: Option<WordDetails>| HistoryEdit {
+            source_text: source.into(),
+            translated_text: translation.into(),
+            word,
+        };
+        let fixed =
+            update_translation(&conn, phrase.id, &edit(" scout ", " розвідник ", None)).unwrap();
+        assert_eq!((fixed.source_text.as_str(), fixed.word), ("scout", None));
+
+        let details = WordDetails {
+            lemma: " ".into(),
+            meaning: " Shone in an unsteady way. ".into(),
+            examples: vec!["One.".into(), " ".into(), "Two.".into()],
+            context: "The lantern flickered in the fog.".into(),
+        };
+        let updated = update_translation(
+            &conn,
+            word.id,
+            &edit("flickers", "мерехтить", Some(details.clone())),
+        )
+        .unwrap();
+        assert_eq!(updated.marked_for_export, word.marked_for_export);
+        assert_eq!(
+            updated.word,
+            Some(WordDetails {
+                lemma: "flickers".into(),
+                meaning: "Shone in an unsteady way.".into(),
+                examples: vec!["One.".into(), "Two.".into()],
+                context: "The lantern flickered in the fog.".into(),
+            })
+        );
+
+        // Word fields on a phrase, or none on a word, match no row.
+        assert!(
+            update_translation(&conn, phrase.id, &edit("scout", "x", Some(details.clone())))
+                .is_err()
+        );
+        assert!(update_translation(&conn, word.id, &edit("flickers", "x", None)).is_err());
+        assert!(update_translation(&conn, phrase.id, &edit(" ", "x", None)).is_err());
+        assert!(update_translation(&conn, phrase.id, &edit("scout", " ", None)).is_err());
+        let no_meaning = WordDetails {
+            meaning: " ".into(),
+            ..details
+        };
+        assert!(
+            update_translation(&conn, word.id, &edit("flickers", "", Some(no_meaning))).is_err()
+        );
+        assert!(update_translation(&conn, 9999, &edit("x", "y", None)).is_err());
     }
 
     #[test]

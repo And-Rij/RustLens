@@ -19,6 +19,9 @@ use crate::{
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ExplanationItem {
     phrase: String,
+    /// Dictionary form of the phrase; cloud models may leave it out.
+    #[serde(default)]
+    lemma: String,
     meaning: String,
     translation: String,
     examples: Vec<String>,
@@ -52,6 +55,7 @@ fn schema() -> Value {
                     "type": "object",
                     "properties": {
                         "phrase": { "type": "string" },
+                        "lemma": { "type": "string" },
                         "meaning": { "type": "string" },
                         "translation": { "type": "string" },
                         "examples": {
@@ -61,7 +65,7 @@ fn schema() -> Value {
                             "items": { "type": "string" }
                         }
                     },
-                    "required": ["phrase", "meaning", "translation", "examples"],
+                    "required": ["phrase", "lemma", "meaning", "translation", "examples"],
                     "additionalProperties": false
                 }
             }
@@ -82,10 +86,11 @@ fn system_prompt(languages: TranslationLanguages, selected: bool) -> String {
         "You help a {target} speaker learn {source} while playing video games.
 {task}
 For each item:
+- lemma: its dictionary form (infinitive for verbs, singular for nouns, base form for adjectives); the phrase itself if it is already in that form or is an idiom.
 - meaning: one or two sentences in simple {source} (B1 level) about what it means in this line; say if it is an idiom, slang or old-fashioned.
 - translation: a short {target} translation of that meaning, a few words.
 - examples: two new natural {source} sentences that use it.
-Reply only with a JSON object: {{\"items\": [{{\"phrase\": \"...\", \"meaning\": \"...\", \"translation\": \"...\", \"examples\": [\"...\", \"...\"]}}]}}"
+Reply only with a JSON object: {{\"items\": [{{\"phrase\": \"...\", \"lemma\": \"...\", \"meaning\": \"...\", \"translation\": \"...\", \"examples\": [\"...\", \"...\"]}}]}}"
     )
 }
 
@@ -145,7 +150,12 @@ fn parse(content: &str) -> Result<Explanation, serde_json::Error> {
     for item in &mut explanation.items {
         item.history_id = None;
         item.marked_for_export = false;
-        for field in [&mut item.phrase, &mut item.meaning, &mut item.translation] {
+        for field in [
+            &mut item.phrase,
+            &mut item.lemma,
+            &mut item.meaning,
+            &mut item.translation,
+        ] {
             *field = field.trim().to_owned();
         }
         item.examples = item
@@ -230,6 +240,7 @@ pub(crate) async fn explain_text(
         .iter()
         .map(|item| NewWord {
             word: item.phrase.clone(),
+            lemma: item.lemma.clone(),
             translation: item.translation.clone(),
             meaning: item.meaning.clone(),
             examples: item.examples.clone(),
@@ -324,7 +335,7 @@ mod tests {
     #[test]
     fn parse_accepts_fenced_json_and_drops_empty_parts() {
         let content = "Here you go:\n```json\n{\"items\": [\
-            {\"phrase\": \" wits \", \"meaning\": \"Cleverness.\", \"translation\": \"кмітливість\", \"examples\": [\"Use your wits.\", \" \"], \"historyId\": 7, \"markedForExport\": true},\
+            {\"phrase\": \" wits \", \"lemma\": \" wit \", \"meaning\": \"Cleverness.\", \"translation\": \"кмітливість\", \"examples\": [\"Use your wits.\", \" \"], \"historyId\": 7, \"markedForExport\": true},\
             {\"phrase\": \"\", \"meaning\": \"x\", \"translation\": \"\", \"examples\": []}\
         ]}\n```";
         let explanation = parse(content).unwrap();
@@ -332,6 +343,7 @@ mod tests {
             explanation.items,
             vec![ExplanationItem {
                 phrase: "wits".into(),
+                lemma: "wit".into(),
                 meaning: "Cleverness.".into(),
                 translation: "кмітливість".into(),
                 examples: vec!["Use your wits.".into()],
@@ -355,11 +367,11 @@ mod tests {
         };
         tauri::async_runtime::block_on(async {
             let client = TranslationClient::new().unwrap();
-            for selection in [Some("wits"), None] {
+            for selection in [Some("flickered"), None] {
                 let body = request_body(
                     &engine,
                     "test",
-                    "Keep your blade sharp and your wits sharper.",
+                    "The old lantern flickered while we kept our wits about us.",
                     selection,
                     TranslationLanguages::default(),
                 )
@@ -375,7 +387,8 @@ mod tests {
                 assert!(!first.meaning.is_empty() && !first.examples.is_empty());
                 if selection.is_some() {
                     assert_eq!(explanation.items.len(), 1);
-                    assert_eq!(first.phrase.to_lowercase(), "wits");
+                    assert_eq!(first.phrase.to_lowercase(), "flickered");
+                    assert_eq!(first.lemma.to_lowercase(), "flicker");
                     assert!(
                         first
                             .translation

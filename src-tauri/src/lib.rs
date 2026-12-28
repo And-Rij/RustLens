@@ -48,6 +48,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
         games::new_game_round,
         history::list_history,
         history::set_history_export_mark,
+        history::update_history_entry,
         history::delete_history_entry,
         export::export_anki_tsv,
         export::reveal_last_export,

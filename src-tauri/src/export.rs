@@ -116,8 +116,10 @@ pub(crate) fn find_ignore_case(haystack: &str, needle: &str) -> Option<std::ops:
 }
 
 /// Word cards: the word in its game line on the front, so it is recalled in context.
+/// The dictionary form opens the card, so "flickered" and "flicker" read as one word;
+/// the line shows the form that was actually there.
 fn word_card(entry: &HistoryEntry, word: &WordDetails) -> (String, String) {
-    let mut front = format!("<b>{}</b>", html(&entry.source_text));
+    let mut front = format!("<b>{}</b>", html(&word.lemma));
     if !word.context.is_empty() {
         front.push_str("<br><br>");
         match find_ignore_case(&word.context, &entry.source_text) {
@@ -380,9 +382,10 @@ mod tests {
     }
 
     #[test]
-    fn format_anki_tsv_puts_a_word_in_its_line_on_the_front() {
+    fn format_anki_tsv_puts_the_dictionary_form_and_the_line_on_the_front() {
         let mut word = entry("Wits", "кмітливість");
         word.word = Some(WordDetails {
+            lemma: "wit".into(),
             meaning: "Your ability to think <fast>.".into(),
             examples: vec!["He lived by his wits.".into()],
             context: "Keep your blade sharp & your wits sharper.".into(),
@@ -392,7 +395,7 @@ mod tests {
 
         assert_eq!(
             tsv.lines().nth(3).unwrap(),
-            "<b>Wits</b><br><br>Keep your blade sharp &amp; your <b>wits</b> sharper.\t\
+            "<b>wit</b><br><br>Keep your blade sharp &amp; your <b>wits</b> sharper.\t\
              кмітливість<br><br>Your ability to think &lt;fast&gt;.<ul><li>He lived by his wits.</li></ul>\t\
              rustlens en-uk word"
         );
@@ -402,6 +405,7 @@ mod tests {
     fn format_anki_tsv_starts_the_back_with_the_meaning_without_a_translation() {
         let mut word = entry("wits", "");
         word.word = Some(WordDetails {
+            lemma: "wits".into(),
             meaning: "Your ability to think fast.".into(),
             examples: Vec::new(),
             context: String::new(),
